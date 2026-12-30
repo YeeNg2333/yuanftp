@@ -25,6 +25,7 @@
 </p>
 
 <p>
+  <a href="#-产品宣传片">宣传视频</a> ·
   <a href="#-核心特性">核心特性</a> ·
   <a href="#-界面与功能预览">界面预览</a> ·
   <a href="#-快速开始">快速开始</a> ·
@@ -41,6 +42,14 @@
 
 > [!IMPORTANT]
 > **授权与隐私声明**：YuanFTP **无需注册登录即可使用全部功能**，零遥测、零广告、零云端上报。本项目采用 **MITNC-1.0（禁止二开与商用附加限制版）** 协议授权，仅限个人出于纯粹非商业目的正常使用，详情见 [`LICENSE`](LICENSE) 与 [`PRIVACY.md`](PRIVACY.md)。
+
+---
+
+## 🎬 产品宣传片
+
+https://github.com/user-attachments/assets/baf6e165-cb06-44f8-97e9-964dd56c9528
+
+<sub>60fps 高清宣传片（1080p · 原生渲染）：展示编码/时区自动校准、订阅目录主动推送、目录差异对比、直拖访达实体落盘、全局拼音秒搜与自定义 2–8 路多端点加速。如需原始高码率成片，可在 <a href="https://github.com/qianyu0620/yuanftp/releases/download/v1.2.5/YuanFTP-promo-60fps.mp4">Release v1.2.5 下载（17 MB）</a>。</sub>
 
 ---
 
