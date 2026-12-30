@@ -496,6 +496,12 @@ extension L10n {
         "settings.localIndex.buildNow": "지금 생성",
         "settings.localIndex.rebuildNow": "다시 빌드",
         "settings.localIndex.stopNow": "중지",
-        "settings.localIndex.clearCache": "캐시 지우기"
+        "settings.localIndex.clearCache": "캐시 지우기",
+
+        // Search Bar Scope Separation
+        "search.currentFolderPlaceholder": "현재 폴더 검색...",
+        "search.currentFolderHelp": "현재 폴더만 필터링 검색",
+        "search.localGlobalBtnHelp": "로컬 전역 검색 (현재 폴더를 유지하며 Mac 전체 검색)",
+        "search.remoteGlobalBtnHelp": "원격 전역 검색 (서버 하위 폴더 전체 검색)"
     ]
 }

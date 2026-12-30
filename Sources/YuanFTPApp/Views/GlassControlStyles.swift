@@ -251,6 +251,59 @@ struct FinderNavIconButton: View {
     }
 }
 
+/// Dedicated pill button separating Global Search clearly from the inline current-folder filter input.
+struct FinderGlobalSearchButton: View {
+    let title: String
+    let compactTitle: String
+    let tier: PaneWidthTier
+    var isActive: Bool = false
+    var helpText: String = ""
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 5, style: .continuous)
+        let isIconOnly = (tier == .narrow)
+        let displayLabel = (tier == .wide) ? title : compactTitle
+
+        Button(action: action) {
+            HStack(spacing: 3) {
+                Image(systemName: isActive ? "magnifyingglass.circle.fill" : "magnifyingglass.circle")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(isActive ? Color.white : Color.accentColor)
+                if !isIconOnly {
+                    Text(displayLabel)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(isActive ? Color.white : Color.primary.opacity(0.88))
+                        .lineLimit(1)
+                }
+            }
+            .padding(.horizontal, isIconOnly ? 0 : 6)
+            .frame(width: isIconOnly ? 20 : nil, height: 20)
+            .background(
+                shape.fill(
+                    isActive
+                        ? Color.accentColor
+                        : Color.accentColor.opacity(isHovered ? 0.16 : 0.08)
+                )
+            )
+            .overlay(
+                shape.strokeBorder(
+                    isActive
+                        ? Color.accentColor
+                        : Color.accentColor.opacity(isHovered ? 0.45 : 0.24),
+                    lineWidth: 0.85
+                )
+            )
+            .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .onHover { isHovered = $0 }
+        .persistentTooltip(helpText)
+    }
+}
+
 // MARK: - Persistent Hover Tooltip Controller (Immune to NSToolTipManager Auto-Dismissal)
 
 private final class TooltipBubbleNSView: NSView {

@@ -10,7 +10,7 @@
 
 <p>
   <a href="https://github.com/qianyu0620/yuanftp/releases">
-    <img src="https://img.shields.io/badge/version-1.2.6-0071e3?style=flat-square" alt="Version 1.2.6" />
+    <img src="https://img.shields.io/badge/version-1.2.7-0071e3?style=flat-square" alt="Version 1.2.7" />
   </a>
   <img src="https://img.shields.io/badge/macOS-14.0%2B%20%7C%20Apple%20Silicon-111111?style=flat-square&logo=apple&logoColor=white" alt="macOS 14.0+ Apple Silicon" />
   <img src="https://img.shields.io/badge/Swift-5.10%2B-F05138?style=flat-square&logo=swift&logoColor=white" alt="Swift 5.10+" />
@@ -261,10 +261,11 @@ YuanFTP 坚持「**纯本地、零上报、零追踪**」原则，所有数据�
 ## 📋 版本记录
 
 <details>
-<summary><strong>点击展开历史版本更新日志（v1.2.6 → v1.0.x）</strong></summary>
+<summary><strong>点击展开历史版本更新日志（v1.2.7 → v1.0.x）</strong></summary>
 
 | 版本 | 核心更新内容 |
 | --- | --- |
+| **v1.2.7** | 优化本机与远端搜索交互：彻底拆分**「本文件夹搜索」**（普通放大镜/输入框，仅筛选当前目录）与**「全局搜索」**（地址栏独立 `全局搜索` 胶囊按钮，宽/中/窄窗格自适应显示）及顶栏全局搜索菜单，消除误解与状态高亮错位。 |
 | **v1.2.6** | 全新重构本地文件索引与缓存引擎（**`YFL4`**：C 层并行 `getattrlistbulk(2)` 抓取 + `IOPOL_THROTTLE` 低优先级 I/O + 零拷贝 `mmap` 二进制缓存 `local_index_v4.bin` + O(1) 增量 delta 覆盖层），并在**设置页新增独立的「本地文件索引与缓存」开关与管理区**（后台自动建立开关、实时进度、一键重建与清除缓存），冷启动加载 `< 0.03 ms`、10 万项检索 `< 8 ms`、零主线程卡顿（`76/76` 测试通过）。 |
 | **v1.2.5** | 新增**仅限设置页内提醒**的 GitHub Releases 自动版本检测（数据源：`qianyu0620/yuanftp`），支持 6 小时本地缓存、手动「检查更新」、语义版本比较、落后时一键下载新版 DMG 或跳转 Release 详情，并同步 8 国语言与隐私政策说明（`74/74` 测试通过）。 |
 | **v1.2.4** | 修复混合编码（GBK + UTF-8）同名文件导致快照基线被覆盖、「已知晓」后重连反复弹出更新推送的问题；引入 `rawNameBytes` 字节指纹 ID 与 `mutationGeneration` 代次防覆盖落盘；完善绿/橙横幅与多窗格「已知晓」跨入口同步、重复建连守卫及后台 worker 种子继承（`72/72` 测试通过）。 |

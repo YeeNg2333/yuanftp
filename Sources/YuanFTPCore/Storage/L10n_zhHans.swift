@@ -521,6 +521,12 @@ extension L10n {
         "settings.localIndex.buildNow": "立即建立索引",
         "settings.localIndex.rebuildNow": "重建本地索引",
         "settings.localIndex.stopNow": "停止索引",
-        "settings.localIndex.clearCache": "清除缓存"
+        "settings.localIndex.clearCache": "清除缓存",
+
+        // Search Bar Scope Separation
+        "search.currentFolderPlaceholder": "搜当前文件夹...",
+        "search.currentFolderHelp": "本文件夹搜索（仅筛选当前目录）",
+        "search.localGlobalBtnHelp": "本地全局搜索（检索全盘文件，不占用当前文件夹）",
+        "search.remoteGlobalBtnHelp": "远端全局搜索（跨目录检索服务器文件）"
     ]
 }

@@ -277,8 +277,30 @@ struct MainWindowView: View {
         }
 
         ToolbarItem(placement: .primaryAction) {
-            Button {
-                if vm.isConnected && vm.canListDirectory {
+            Menu {
+                Button {
+                    if vm.showLocalGlobalSearch {
+                        vm.showLocalGlobalSearch = false
+                    } else {
+                        vm.openLocalGlobalSearch()
+                    }
+                } label: {
+                    Label(settings.t("search.localInlineTitle"), systemImage: vm.showLocalGlobalSearch ? "checkmark" : "internaldrive")
+                }
+                Button {
+                    if vm.showRemoteGlobalSearch {
+                        vm.showRemoteGlobalSearch = false
+                    } else {
+                        vm.openRemoteGlobalSearch()
+                    }
+                } label: {
+                    Label(settings.t("search.remoteInlineTitle"), systemImage: vm.showRemoteGlobalSearch ? "checkmark" : "externaldrive")
+                }
+                .disabled(!vm.isConnected || !vm.canListDirectory)
+            } label: {
+                Label(settings.t("search.openWindow"), systemImage: "magnifyingglass.circle")
+            } primaryAction: {
+                if vm.focusedSide == .remote && vm.isConnected && vm.canListDirectory {
                     if vm.showRemoteGlobalSearch {
                         vm.showRemoteGlobalSearch = false
                     } else {
@@ -291,8 +313,6 @@ struct MainWindowView: View {
                         vm.openLocalGlobalSearch()
                     }
                 }
-            } label: {
-                Label(settings.t("search.openWindow"), systemImage: "magnifyingglass")
             }
         }
 

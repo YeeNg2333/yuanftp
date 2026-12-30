@@ -15,7 +15,7 @@ struct SettingsView: View {
     @State private var localIndexBuilding: (scanned: Int, progress: Double)?
 
     private var currentAppVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.2.6"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.2.7"
     }
 
     private func refreshLocalIndexStatus() {

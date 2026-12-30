@@ -241,13 +241,33 @@ private struct SingleRemotePaneCard: View {
                 } else {
                     FinderNavIconButton(
                         systemImage: "magnifyingglass",
-                        isActive: vm.showRemoteGlobalSearch,
+                        isActive: filteringActive,
                         compact: isNarrow,
-                        helpText: settings.t("remote.filterPlaceholder")
+                        helpText: settings.t("search.currentFolderHelp")
                     ) {
                         vm.selectRemotePane(session.id)
                         showInlineFilter = true
                         DispatchQueue.main.async { isFilterFieldFocused = true }
+                    }
+                }
+                FinderGlobalSearchButton(
+                    title: settings.t("search.openWindow"),
+                    compactTitle: settings.t("search.scope.global"),
+                    tier: cardWidthTier,
+                    isActive: vm.showRemoteGlobalSearch && (vm.globalRemoteTargetPaneID ?? vm.activeRemotePaneID) == session.id,
+                    helpText: settings.t("search.remoteGlobalBtnHelp")
+                ) {
+                    let isTargetOpen = vm.showRemoteGlobalSearch && (vm.globalRemoteTargetPaneID ?? vm.activeRemotePaneID) == session.id
+                    let q = session.remoteSearchQuery
+                    if isTargetOpen && q.isEmpty {
+                        vm.showRemoteGlobalSearch = false
+                    } else {
+                        if !q.isEmpty {
+                            session.remoteSearchQuery = ""
+                        }
+                        showInlineFilter = false
+                        vm.selectRemotePane(session.id)
+                        vm.openRemoteGlobalSearch(initialQuery: q, paneID: session.id)
                     }
                 }
             }
@@ -406,30 +426,15 @@ private struct SingleRemotePaneCard: View {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 10, weight: .medium))
                 .foregroundStyle(.secondary)
-            TextField(settings.t("remote.filterPlaceholder"), text: $session.remoteSearchQuery)
+            TextField(settings.t("search.currentFolderPlaceholder"), text: $session.remoteSearchQuery)
                 .textFieldStyle(.plain)
                 .font(.caption)
                 .focused($isFilterFieldFocused)
-                .frame(minWidth: cardWidthTier == .narrow ? 36 : 88, maxWidth: cardWidthTier == .narrow ? .infinity : 108)
+                .frame(minWidth: cardWidthTier == .narrow ? 44 : 104, maxWidth: cardWidthTier == .narrow ? .infinity : 148)
                 .onExitCommand {
                     session.remoteSearchQuery = ""
                     showInlineFilter = false
                 }
-            Button {
-                let q = session.remoteSearchQuery
-                session.remoteSearchQuery = ""
-                showInlineFilter = false
-                vm.openRemoteGlobalSearch(initialQuery: q, paneID: session.id)
-            } label: {
-                Text(settings.t("search.scope.global"))
-                    .font(.system(size: 9.5, weight: .medium))
-                    .foregroundStyle(Color.accentColor)
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 1)
-                    .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
-            }
-            .buttonStyle(.plain)
-            .persistentTooltip(settings.t("search.openWindow.help"))
             Button {
                 session.remoteSearchQuery = ""
                 showInlineFilter = false

@@ -496,6 +496,12 @@ extension L10n {
         "settings.localIndex.buildNow": "Crear índice ahora",
         "settings.localIndex.rebuildNow": "Reconstruir índice",
         "settings.localIndex.stopNow": "Detener",
-        "settings.localIndex.clearCache": "Limpiar caché"
+        "settings.localIndex.clearCache": "Limpiar caché",
+
+        // Search Bar Scope Separation
+        "search.currentFolderPlaceholder": "Filtrar esta carpeta...",
+        "search.currentFolderHelp": "Búsqueda en esta carpeta (solo filtra el directorio actual)",
+        "search.localGlobalBtnHelp": "Búsqueda global local (busca en todo el Mac sin ocupar esta carpeta)",
+        "search.remoteGlobalBtnHelp": "Búsqueda global remota (busca en todos los directorios del servidor)"
     ]
 }
