@@ -13,7 +13,9 @@ struct SubscribedFoldersSheet: View {
         let changedResults = allResults.filter(\.hasNotableAlert)
         let cleanResults = allResults.filter { !$0.hasNotableAlert }
         let serverSubs = targetPane.subscribedFoldersForCurrentServer
-        let offlineAllSubs = vm.subscriptionStore.allSubscriptions()
+        let currentServerKey = targetPane.isConnected ? targetPane.activeProfile?.snapshotServerKey : nil
+        let allSubs = vm.subscriptionStore.allSubscriptions()
+        let otherServerSubs = allSubs.filter { $0.serverKey != currentServerKey }
         let allChangedFiles = targetPane.allSubscriptionChangedFiles
 
         VStack(spacing: 0) {
@@ -31,11 +33,11 @@ struct SubscribedFoldersSheet: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                if targetPane.isCheckingSubscriptions {
+                if targetPane.isCheckingSubscriptions || vm.isCheckingAllSubscriptions {
                     HStack(spacing: 6) {
                         ProgressView()
                             .controlSize(.small)
-                        Text(settings.t("sub.checkingProgress"))
+                        Text(settings.t(vm.isCheckingAllSubscriptions ? "sub.launchCheckingProgress" : "sub.checkingProgress"))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -46,20 +48,32 @@ struct SubscribedFoldersSheet: View {
 
             Divider()
 
-            // Action strip when connected with subscriptions
-            if targetPane.isConnected && !serverSubs.isEmpty {
+            // Action strip whenever there are any subscribed folders (online or offline)
+            if !allSubs.isEmpty {
                 HStack(spacing: 8) {
-                    Button {
-                        targetPane.checkSubscribedFolders(manual: true, autoOpenSheetOnChanges: false)
-                    } label: {
-                        Label(settings.t("sub.recheckBtn"), systemImage: "arrow.clockwise")
+                    if targetPane.isConnected && !serverSubs.isEmpty {
+                        Button {
+                            targetPane.checkSubscribedFolders(manual: true, autoOpenSheetOnChanges: false)
+                        } label: {
+                            Label(settings.t("sub.recheckBtn"), systemImage: "arrow.clockwise")
+                        }
+                        .controlSize(.small)
+                        .disabled(targetPane.isCheckingSubscriptions || vm.isCheckingAllSubscriptions)
                     }
-                    .controlSize(.small)
-                    .disabled(targetPane.isCheckingSubscriptions)
 
-                    if !changedResults.isEmpty {
+                    if !otherServerSubs.isEmpty || !(targetPane.isConnected && !serverSubs.isEmpty) {
+                        Button {
+                            Task { await vm.checkAllSubscriptionsAcrossServers(isLaunchAuto: false) }
+                        } label: {
+                            Label(settings.t("sub.recheckAllServersBtn"), systemImage: "arrow.triangle.2.circlepath")
+                        }
+                        .controlSize(.small)
+                        .disabled(vm.isCheckingAllSubscriptions)
+                    }
+
+                    if !changedResults.isEmpty || vm.hasAnyGlobalSubscriptionChanges {
                         Button(settings.t("sub.ackAllBtn")) {
-                            targetPane.acknowledgeAllSubscriptionResults()
+                            vm.acknowledgeAllGlobalSubscriptionResults()
                         }
                         .controlSize(.small)
                     }
@@ -112,6 +126,14 @@ struct SubscribedFoldersSheet: View {
                                 .padding(.vertical, 3)
                             }
                         }
+
+                        if !otherServerSubs.isEmpty {
+                            Section(settings.tf("sub.otherServersSection", otherServerSubs.count)) {
+                                ForEach(otherServerSubs) { sub in
+                                    crossServerSubscriptionRow(sub)
+                                }
+                            }
+                        }
                     }
                 } else {
                     List {
@@ -130,11 +152,19 @@ struct SubscribedFoldersSheet: View {
                                 }
                             }
                         }
+
+                        if !otherServerSubs.isEmpty {
+                            Section(settings.tf("sub.otherServersSection", otherServerSubs.count)) {
+                                ForEach(otherServerSubs) { sub in
+                                    crossServerSubscriptionRow(sub)
+                                }
+                            }
+                        }
                     }
                 }
             } else {
                 VStack(spacing: 0) {
-                    if offlineAllSubs.isEmpty {
+                    if allSubs.isEmpty {
                         Spacer()
                         VStack(spacing: 10) {
                             Image(systemName: "bell.badge")
@@ -151,42 +181,10 @@ struct SubscribedFoldersSheet: View {
                         .padding(24)
                         Spacer()
                     } else {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(settings.t("sub.emptyHint"))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, 18)
-                                .padding(.top, 12)
-                        }
                         List {
-                            Section(settings.tf("sub.allServersSection", offlineAllSubs.count)) {
-                                ForEach(offlineAllSubs) { sub in
-                                    HStack(spacing: 10) {
-                                        Image(systemName: "bell.fill")
-                                            .foregroundStyle(.orange)
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            HStack(spacing: 6) {
-                                                Text(sub.folderName)
-                                                    .font(.callout.weight(.medium))
-                                                Text(sub.serverDisplayName)
-                                                    .font(.caption2)
-                                                    .foregroundStyle(.secondary)
-                                                    .padding(.horizontal, 5)
-                                                    .padding(.vertical, 1)
-                                                    .background(Color.secondary.opacity(0.12), in: Capsule())
-                                            }
-                                            Text(sub.path)
-                                                .font(.caption2)
-                                                .foregroundStyle(.secondary)
-                                        }
-                                        Spacer()
-                                        Button(settings.t("sub.unsubscribeFolder"), role: .destructive) {
-                                            vm.subscriptionStore.unsubscribe(serverKey: sub.serverKey, path: sub.path)
-                                            vm.subscriptionRevision &+= 1
-                                        }
-                                        .controlSize(.mini)
-                                    }
-                                    .padding(.vertical, 3)
+                            Section(settings.tf("sub.allServersSection", allSubs.count)) {
+                                ForEach(allSubs) { sub in
+                                    crossServerSubscriptionRow(sub)
                                 }
                             }
                         }
@@ -197,8 +195,9 @@ struct SubscribedFoldersSheet: View {
             Divider()
 
             HStack {
-                if let count = targetPane.isConnected ? serverSubs.count : nil, count > 0 {
-                    Text("\(count) · \(targetPane.activeProfile?.displayTitle ?? "")")
+                if !allSubs.isEmpty {
+                    let serverLabel = (targetPane.isConnected && !serverSubs.isEmpty) ? " · \(targetPane.activeProfile?.displayTitle ?? "")" : ""
+                    Text("\(allSubs.count)\(serverLabel)")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -210,6 +209,121 @@ struct SubscribedFoldersSheet: View {
             .padding(.vertical, 12)
         }
         .frame(minWidth: 560, idealWidth: 660, maxWidth: 800, minHeight: 400, idealHeight: 520, maxHeight: 680)
+    }
+
+    @ViewBuilder
+    private func crossServerSubscriptionRow(_ sub: SubscribedFolder) -> some View {
+        let isAlreadyConnected = vm.connectedPane(forServerKey: sub.serverKey) != nil
+        let cachedResult = vm.globalSubscriptionResult(serverKey: sub.serverKey, resultID: sub.id)
+        let hasChanges = cachedResult?.hasChanges == true
+        let hasError = cachedResult?.errorMessage != nil
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 10) {
+                Image(systemName: hasError ? "exclamationmark.triangle.fill" : (hasChanges ? "bell.badge.fill" : "bell.fill"))
+                    .foregroundStyle(hasError ? Color.red : Color.orange)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(sub.folderName)
+                            .font(.callout.weight(hasChanges ? .semibold : .medium))
+                            .lineLimit(1)
+                        Text(sub.serverDisplayName)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Color.secondary.opacity(0.12), in: Capsule())
+                        if let cachedResult, cachedResult.hasChanges {
+                            diffCountsBadge(
+                                added: cachedResult.totalAddedCount,
+                                modified: cachedResult.totalModifiedCount,
+                                removed: cachedResult.totalRemovedCount
+                            )
+                        }
+                    }
+                    HStack(spacing: 6) {
+                        Text(sub.path)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        if let checked = cachedResult?.checkedAt ?? sub.lastCheckedAt {
+                            Text("· \(TimeCalibrator.formatLocal(checked))")
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                }
+                Spacer()
+                if isAlreadyConnected {
+                    Button(settings.t("subfolder.enter")) {
+                        dismiss()
+                        vm.jumpToSubscribedFolder(sub)
+                    }
+                    .controlSize(.mini)
+                    .buttonStyle(.borderedProminent)
+                } else {
+                    Button {
+                        dismiss()
+                        vm.jumpToSubscribedFolder(sub)
+                    } label: {
+                        Label(settings.t("sub.connectAndJump"), systemImage: "arrow.right.circle.fill")
+                    }
+                    .controlSize(.mini)
+                    .buttonStyle(.borderedProminent)
+                }
+                if hasChanges || hasError {
+                    Button(settings.t("remote.acknowledge")) {
+                        vm.acknowledgeGlobalSubscriptionResult(serverKey: sub.serverKey, resultID: sub.id)
+                    }
+                    .controlSize(.mini)
+                }
+                Button(settings.t("sub.unsubscribeFolder"), role: .destructive) {
+                    vm.subscriptionStore.unsubscribe(serverKey: sub.serverKey, path: sub.path)
+                    if var list = vm.globalSubscriptionResultsByServer[sub.serverKey] {
+                        list.removeAll { $0.id == sub.id }
+                        vm.globalSubscriptionResultsByServer[sub.serverKey] = list
+                    }
+                    vm.subscriptionRevision &+= 1
+                }
+                .controlSize(.mini)
+            }
+
+            if let err = cachedResult?.errorMessage {
+                Text(err)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+
+            if let cachedResult, cachedResult.hasChanges {
+                ForEach(cachedResult.subpathDiffs) { diff in
+                    VStack(alignment: .leading, spacing: 2) {
+                        if diff.folderPath != sub.path {
+                            Text(diff.folderPath)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .padding(.top, 1)
+                        }
+                        ForEach(diff.addedItems.prefix(6)) { item in
+                            Text("  + \(item.name)\(item.isDirectory ? "/" : " (\(item.formattedSize))")")
+                                .font(.caption)
+                                .foregroundStyle(.green)
+                        }
+                        ForEach(diff.modifiedItems.prefix(6)) { item in
+                            let oldSize = item.previousSize.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? "?"
+                            Text("  ~ \(item.name) (\(oldSize) → \(item.formattedSize))")
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                        }
+                        ForEach(diff.removedEntries.prefix(6), id: \.path) { entry in
+                            Text("  − \(entry.name)\(entry.isDirectory ? "/" : "")")
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(.vertical, 3)
     }
 
     @ViewBuilder

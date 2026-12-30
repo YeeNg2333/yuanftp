@@ -251,11 +251,10 @@ struct FinderNavIconButton: View {
     }
 }
 
-/// Dedicated pill button separating Global Search clearly from the inline current-folder filter input.
+/// Compact macOS Finder-style global search button: native SF Symbol `magnifyingglass`
+/// paired tightly with a small "全" glyph so `[🔍] [🔍全] [+] [⋯]` share identical stroke weight and baseline.
 struct FinderGlobalSearchButton: View {
-    let title: String
-    let compactTitle: String
-    let tier: PaneWidthTier
+    var compact: Bool = false
     var isActive: Bool = false
     var helpText: String = ""
     let action: () -> Void
@@ -263,36 +262,25 @@ struct FinderGlobalSearchButton: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 5, style: .continuous)
-        let isIconOnly = (tier == .narrow)
-        let displayLabel = (tier == .wide) ? title : compactTitle
+        let fg: Color = isActive ? .white : Color.primary.opacity(0.82)
 
         Button(action: action) {
-            HStack(spacing: 3) {
-                Image(systemName: isActive ? "magnifyingglass.circle.fill" : "magnifyingglass.circle")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(isActive ? Color.white : Color.accentColor)
-                if !isIconOnly {
-                    Text(displayLabel)
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(isActive ? Color.white : Color.primary.opacity(0.88))
-                        .lineLimit(1)
-                }
+            HStack(spacing: 1) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: compact ? 10.5 : 11.5, weight: .medium))
+                Text("全")
+                    .font(.system(size: compact ? 7.5 : 8.5, weight: .semibold))
+                    .baselineOffset(-0.5)
             }
-            .padding(.horizontal, isIconOnly ? 0 : 6)
-            .frame(width: isIconOnly ? 20 : nil, height: 20)
+            .foregroundStyle(fg)
+            .padding(.horizontal, compact ? 3 : 4)
+            .frame(minWidth: compact ? 22 : 26)
+            .frame(height: 22)
             .background(
                 shape.fill(
                     isActive
                         ? Color.accentColor
-                        : Color.accentColor.opacity(isHovered ? 0.16 : 0.08)
-                )
-            )
-            .overlay(
-                shape.strokeBorder(
-                    isActive
-                        ? Color.accentColor
-                        : Color.accentColor.opacity(isHovered ? 0.45 : 0.24),
-                    lineWidth: 0.85
+                        : (isHovered ? Color.primary.opacity(0.08) : Color.clear)
                 )
             )
             .contentShape(shape)

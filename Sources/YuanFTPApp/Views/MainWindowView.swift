@@ -334,6 +334,25 @@ struct MainWindowView: View {
         }
 
         ToolbarItem(placement: .primaryAction) {
+            let hasAlerts = vm.hasAnyUnreadSubscriptionAlerts
+            Button {
+                vm.openSubscriptionSheet()
+            } label: {
+                Label {
+                    Text(settings.t("toolbar.subscribedFolders"))
+                } icon: {
+                    if hasAlerts {
+                        Image(systemName: "bell.badge.fill")
+                            .symbolRenderingMode(.palette)
+                            .foregroundStyle(Color.orange, Color.primary)
+                    } else {
+                        Image(systemName: "bell")
+                    }
+                }
+            }
+        }
+
+        ToolbarItem(placement: .primaryAction) {
             Menu {
                 Button {
                     Task { await vm.scanSubfolderUpdates() }

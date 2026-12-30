@@ -502,6 +502,18 @@ extension L10n {
         "search.currentFolderPlaceholder": "현재 폴더 검색...",
         "search.currentFolderHelp": "현재 폴더만 필터링 검색",
         "search.localGlobalBtnHelp": "로컬 전역 검색 (현재 폴더를 유지하며 Mac 전체 검색)",
-        "search.remoteGlobalBtnHelp": "원격 전역 검색 (서버 하위 폴더 전체 검색)"
+        "search.remoteGlobalBtnHelp": "원격 전역 검색 (서버 하위 폴더 전체 검색)",
+
+        // Top Toolbar Subscribed Folders
+        "toolbar.subscribedFolders": "구독한 폴더",
+        "sub.connectAndJump": "연결 후 이동",
+        "sub.otherServersSection": "다른 서버의 구독 폴더 (%d)",
+        "sub.profileNotFoundPrefilled": "\"%@\"의 저장된 프로필을 찾지 못해 연결 정보를 미리 채웠습니다",
+        "settings.autoCheckSubscriptionsOnLaunch": "앱 실행 시 모든 구독 폴더 업데이트 자동 새로고침",
+        "settings.autoCheckSubscriptionsOnLaunch.hint": "앱을 처음 실행할 때 한 번만 백그라운드에서 각 구독 서버에 연결해 변경 사항을 확인합니다(지속 폴링 없음). 끄면 수동 연결 또는 다시 확인 시에만 업데이트됩니다.",
+        "sub.recheckAllServersBtn": "모든 서버 새로고침",
+        "sub.launchCheckingProgress": "모든 구독 서버를 백그라운드에서 새로고침 중...",
+        "sub.toastLaunchUpdates": "시작 확인 완료: 구독 폴더 %d개에 업데이트가 있습니다",
+        "sub.toastLaunchAllClean": "시작 확인 완료: 구독 폴더 %d개에 변경 사항이 없습니다"
     ]
 }

@@ -502,6 +502,18 @@ extension L10n {
         "search.currentFolderPlaceholder": "搜尋目前資料夾...",
         "search.currentFolderHelp": "本資料夾搜尋（僅篩選目前目錄）",
         "search.localGlobalBtnHelp": "本機全域搜尋（檢索全磁碟檔案，不佔用目前資料夾）",
-        "search.remoteGlobalBtnHelp": "遠端全域搜尋（跨目錄檢索伺服器檔案）"
+        "search.remoteGlobalBtnHelp": "遠端全域搜尋（跨目錄檢索伺服器檔案）",
+
+        // Top Toolbar Subscribed Folders
+        "toolbar.subscribedFolders": "已訂閱資料夾",
+        "sub.connectAndJump": "連線並跳轉",
+        "sub.otherServersSection": "其他站點已訂閱資料夾 (%d)",
+        "sub.profileNotFoundPrefilled": "未找到「%@」的已儲存設定，已預填連線資訊",
+        "settings.autoCheckSubscriptionsOnLaunch": "開啟軟體時自動重新整理全部已訂閱資料夾的更新資料",
+        "settings.autoCheckSubscriptionsOnLaunch.hint": "僅在開啟軟體啟動時自動於背景連線各已訂閱站點，拉取一次最新目錄並比對變動（不會持續定時輪詢）；關閉後僅在手動連線站點或點擊「重新檢查」時更新。",
+        "sub.recheckAllServersBtn": "重新整理全部站點",
+        "sub.launchCheckingProgress": "正在背景重新整理全部已訂閱站點...",
+        "sub.toastLaunchUpdates": "啟動檢查完成：發現 %d 個已訂閱資料夾有更新",
+        "sub.toastLaunchAllClean": "啟動檢查完成：%d 個已訂閱資料夾暫無變動"
     ]
 }

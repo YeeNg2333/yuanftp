@@ -300,9 +300,7 @@ private struct SingleLocalPaneCard: View {
                     }
                 }
                 FinderGlobalSearchButton(
-                    title: settings.t("search.openWindow"),
-                    compactTitle: settings.t("search.scope.global"),
-                    tier: cardWidthTier,
+                    compact: isNarrow,
                     isActive: vm.showLocalGlobalSearch && (vm.globalLocalTargetPaneID ?? vm.activeLocalPaneID) == pane.id,
                     helpText: settings.t("search.localGlobalBtnHelp")
                 ) {

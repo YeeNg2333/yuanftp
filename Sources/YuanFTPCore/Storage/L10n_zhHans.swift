@@ -527,6 +527,18 @@ extension L10n {
         "search.currentFolderPlaceholder": "搜当前文件夹...",
         "search.currentFolderHelp": "本文件夹搜索（仅筛选当前目录）",
         "search.localGlobalBtnHelp": "本地全局搜索（检索全盘文件，不占用当前文件夹）",
-        "search.remoteGlobalBtnHelp": "远端全局搜索（跨目录检索服务器文件）"
+        "search.remoteGlobalBtnHelp": "远端全局搜索（跨目录检索服务器文件）",
+
+        // Top Toolbar Subscribed Folders
+        "toolbar.subscribedFolders": "已订阅文件夹",
+        "sub.connectAndJump": "连接并跳转",
+        "sub.otherServersSection": "其他站点已订阅文件夹 (%d)",
+        "sub.profileNotFoundPrefilled": "未找到「%@」的已保存配置，已预填连接信息",
+        "settings.autoCheckSubscriptionsOnLaunch": "打开软件时自动刷新全部已订阅文件夹的更新数据",
+        "settings.autoCheckSubscriptionsOnLaunch.hint": "仅在打开软件启动时自动在后台连接各已订阅站点，拉取一次最新目录并对比变动（不会持续定时轮询）；关闭后仅在手动连接站点或点击「重新检查」时更新。",
+        "sub.recheckAllServersBtn": "刷新全部站点",
+        "sub.launchCheckingProgress": "正在后台刷新全部已订阅站点...",
+        "sub.toastLaunchUpdates": "启动检查完成：发现 %d 个已订阅文件夹有更新",
+        "sub.toastLaunchAllClean": "启动检查完成：%d 个已订阅文件夹暂无变动"
     ]
 }

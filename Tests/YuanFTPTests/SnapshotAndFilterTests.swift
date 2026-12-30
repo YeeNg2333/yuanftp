@@ -1410,6 +1410,64 @@ struct SnapshotAndFilterTests {
             crawlMs, loadMs, bigLoadMs, searchMs, upsertMs, bigStore.cacheFileSizeBytes
         ))
     }
+
+    @Test func autoCheckSubscriptionsOnLaunchSettingDefaultsTrueAndPersists() {
+        let suiteName = "com.yuanftp.tests.launchsub.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let s1 = AppSettings(defaults: defaults)
+        #expect(s1.autoCheckSubscriptionsOnLaunch)
+        #expect(s1.autoCheckSubscriptionsOnConnect)
+
+        s1.autoCheckSubscriptionsOnLaunch = false
+        let s2 = AppSettings(defaults: defaults)
+        #expect(!s2.autoCheckSubscriptionsOnLaunch)
+        #expect(s2.autoCheckSubscriptionsOnConnect)
+    }
+
+    @Test func subscribedParentDetectsDeepChildFolderUpdatesWithoutOpeningChild() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("yuanftp_deepsub_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let snapURL = tmpDir.appendingPathComponent("snapshots.json")
+        let serverKey = "ftp://user@deep.example.com:21"
+        let t0 = Date(timeIntervalSince1970: 1_760_000_000)
+
+        let store = DirectorySnapshotStore(storageURL: snapURL)
+        // Simulate visiting /Parent BEFORE subscribing (so /Parent has a baseline, children do not yet).
+        let parentItems = [
+            RemoteItem(name: "Child", path: "/Parent/Child", isDirectory: true, size: 0, modifiedAt: t0)
+        ]
+        _ = store.recordAndDiff(serverKey: serverKey, path: "/Parent", items: parentItems, now: t0)
+        #expect(store.hasBaseline(serverKey: serverKey, path: "/Parent"))
+        #expect(!store.hasBaseline(serverKey: serverKey, path: "/Parent/Child/Deep"))
+
+        // Subscribing recursively captures baselines for descendants even though /Parent already had one.
+        let childItems = [
+            RemoteItem(name: "Deep", path: "/Parent/Child/Deep", isDirectory: true, size: 0, modifiedAt: t0)
+        ]
+        let deepV1 = [
+            RemoteItem(name: "notes.pdf", path: "/Parent/Child/Deep/notes.pdf", isDirectory: false, size: 1024, modifiedAt: t0)
+        ]
+        _ = store.inspectSubscribedDiff(serverKey: serverKey, path: "/Parent/Child", items: childItems, now: t0)
+        _ = store.inspectSubscribedDiff(serverKey: serverKey, path: "/Parent/Child/Deep", items: deepV1, now: t0)
+        #expect(store.hasBaseline(serverKey: serverKey, path: "/Parent/Child/Deep"))
+
+        // Restart and add/update a file strictly inside /Parent/Child/Deep.
+        let reloaded = DirectorySnapshotStore(storageURL: snapURL)
+        let deepV2 = [
+            RemoteItem(name: "notes.pdf", path: "/Parent/Child/Deep/notes.pdf", isDirectory: false, size: 2048, modifiedAt: t0.addingTimeInterval(3600)),
+            RemoteItem(name: "new_hw.docx", path: "/Parent/Child/Deep/new_hw.docx", isDirectory: false, size: 512, modifiedAt: t0.addingTimeInterval(3600))
+        ]
+        let parentCheck = reloaded.inspectSubscribedDiff(serverKey: serverKey, path: "/Parent", items: parentItems, now: t0.addingTimeInterval(3600))
+        let deepCheck = reloaded.inspectSubscribedDiff(serverKey: serverKey, path: "/Parent/Child/Deep", items: deepV2, now: t0.addingTimeInterval(3600))
+        #expect(!parentCheck.hasChanges)
+        #expect(deepCheck.hasChanges)
+        #expect(deepCheck.totalChangeCount == 2)
+    }
 }
 
 private final class MockUpdateURLProtocol: URLProtocol, @unchecked Sendable {

@@ -251,9 +251,7 @@ private struct SingleRemotePaneCard: View {
                     }
                 }
                 FinderGlobalSearchButton(
-                    title: settings.t("search.openWindow"),
-                    compactTitle: settings.t("search.scope.global"),
-                    tier: cardWidthTier,
+                    compact: isNarrow,
                     isActive: vm.showRemoteGlobalSearch && (vm.globalRemoteTargetPaneID ?? vm.activeRemotePaneID) == session.id,
                     helpText: settings.t("search.remoteGlobalBtnHelp")
                 ) {

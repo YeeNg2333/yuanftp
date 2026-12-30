@@ -502,6 +502,18 @@ extension L10n {
         "search.currentFolderPlaceholder": "Diesen Ordner filtern...",
         "search.currentFolderHelp": "Ordnersuche (nur aktuelles Verzeichnis filtern)",
         "search.localGlobalBtnHelp": "Lokale globale Suche (auf dem gesamten Mac ohne Ordnerwechsel)",
-        "search.remoteGlobalBtnHelp": "Entfernte globale Suche (über alle Serverordner)"
+        "search.remoteGlobalBtnHelp": "Entfernte globale Suche (über alle Serverordner)",
+
+        // Top Toolbar Subscribed Folders
+        "toolbar.subscribedFolders": "Abonnierte Ordner",
+        "sub.connectAndJump": "Verbinden & öffnen",
+        "sub.otherServersSection": "Abonnierte Ordner anderer Server (%d)",
+        "sub.profileNotFoundPrefilled": "Kein gespeichertes Profil für „%@“ gefunden. Verbindungsdaten wurden vorausgefüllt.",
+        "settings.autoCheckSubscriptionsOnLaunch": "Alle abonnierten Ordner beim App-Start aktualisieren",
+        "settings.autoCheckSubscriptionsOnLaunch.hint": "Läuft nur einmal beim Öffnen der App im Hintergrund, um abonnierte Server zu prüfen (kein dauerhaftes Polling).",
+        "sub.recheckAllServersBtn": "Alle Server prüfen",
+        "sub.launchCheckingProgress": "Abonnierte Server werden im Hintergrund geprüft...",
+        "sub.toastLaunchUpdates": "Startprüfung abgeschlossen: %d abonnierte(r) Ordner aktualisiert",
+        "sub.toastLaunchAllClean": "Startprüfung abgeschlossen: %d abonnierte(r) Ordner unverändert"
     ]
 }
