@@ -57,7 +57,9 @@ public final class AppSettings: ObservableObject, @unchecked Sendable {
         static let enableDirectorySnapshots = "enableDirectorySnapshots"
         static let autoScanSubfoldersOnConnect = "autoScanSubfoldersOnConnect"
         static let autoCheckSubscriptionsOnConnect = "autoCheckSubscriptionsOnConnect"
+        static let autoCheckSubscriptionsOnLaunch = "autoCheckSubscriptionsOnLaunch"
         static let autoBuildSearchIndexOnConnect = "autoBuildSearchIndexOnConnect"
+        static let autoBuildLocalSearchIndex = "autoBuildLocalSearchIndex"
         static let remoteIndexConcurrencyMode = "remoteIndexConcurrencyMode"
         static let remoteIndexManualConcurrency = "remoteIndexManualConcurrency"
         static let subfolderScanDepth = "subfolderScanDepth"
@@ -110,9 +112,19 @@ public final class AppSettings: ObservableObject, @unchecked Sendable {
         didSet { defaults.set(autoCheckSubscriptionsOnConnect, forKey: Keys.autoCheckSubscriptionsOnConnect) }
     }
 
+    /// Automatically refreshes update status for all subscribed folders across saved servers once when the app launches.
+    @Published public var autoCheckSubscriptionsOnLaunch: Bool {
+        didSet { defaults.set(autoCheckSubscriptionsOnLaunch, forKey: Keys.autoCheckSubscriptionsOnLaunch) }
+    }
+
     /// Automatically builds or resumes the global search index in the background after connecting.
     @Published public var autoBuildSearchIndexOnConnect: Bool {
         didSet { defaults.set(autoBuildSearchIndexOnConnect, forKey: Keys.autoBuildSearchIndexOnConnect) }
+    }
+
+    /// Automatically builds and caches the whole-Mac local file search index in the background using low-priority I/O.
+    @Published public var autoBuildLocalSearchIndex: Bool {
+        didSet { defaults.set(autoBuildLocalSearchIndex, forKey: Keys.autoBuildLocalSearchIndex) }
     }
 
     /// Mutually exclusive remote indexing speed mode: auto-maximize vs manual connection count.
@@ -280,7 +292,13 @@ public final class AppSettings: ObservableObject, @unchecked Sendable {
         } else {
             self.autoCheckSubscriptionsOnConnect = defaults.bool(forKey: Keys.autoCheckSubscriptionsOnConnect)
         }
+        if defaults.object(forKey: Keys.autoCheckSubscriptionsOnLaunch) == nil {
+            self.autoCheckSubscriptionsOnLaunch = true
+        } else {
+            self.autoCheckSubscriptionsOnLaunch = defaults.bool(forKey: Keys.autoCheckSubscriptionsOnLaunch)
+        }
         self.autoBuildSearchIndexOnConnect = defaults.bool(forKey: Keys.autoBuildSearchIndexOnConnect)
+        self.autoBuildLocalSearchIndex = defaults.bool(forKey: Keys.autoBuildLocalSearchIndex)
         if let modeRaw = defaults.string(forKey: Keys.remoteIndexConcurrencyMode),
            let parsedMode = RemoteIndexConcurrencyMode(rawValue: modeRaw) {
             self.remoteIndexConcurrencyMode = parsedMode

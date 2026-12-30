@@ -104,10 +104,11 @@ MOUNTED_APP="$MOUNT_DIR/YuanFTP.app"
 echo "==> Verifying mounted app signature and portability..."
 codesign --verify --deep --strict "$MOUNTED_APP"
 
-shopt -s nullglob
 for bin in \
     "$MOUNTED_APP/Contents/MacOS/YuanFTP" \
-    "$MOUNTED_APP/Contents/Frameworks/"*.dylib; do
+    "$MOUNTED_APP/Contents/Frameworks/libcrypto.3.dylib" \
+    "$MOUNTED_APP/Contents/Frameworks/libssl.3.dylib" \
+    "$MOUNTED_APP/Contents/Frameworks/libssh2.1.dylib"; do
     echo "--- $(basename "$bin") ---"
     vtool -show-build "$bin" | grep -E "platform|minos|sdk"
     if otool -L "$bin" | grep -qi "/opt/homebrew"; then

@@ -276,6 +276,8 @@ final class WorkspaceViewModel: ObservableObject {
     @Published var subscriptionRevision: Int = 0
     @Published var subscriptionSheetRemotePaneID: UUID?
     @Published var showSubscriptionSheet = false
+    @Published var globalSubscriptionResultsByServer: [String: [SubscribedFolderCheckResult]] = [:]
+    @Published var isCheckingAllSubscriptions: Bool = false
     @Published var activeUserGuideTab: UserGuideTab?
     @Published var previewContext: PreviewEditContext?
     @Published var showSettingsSheet = false
@@ -296,9 +298,12 @@ final class WorkspaceViewModel: ObservableObject {
     private var userStoppedLocalIndex = false
     private var localSizeTasks: [UUID: Task<Void, Never>] = [:]
     private var autoIndexSettingCancellable: AnyCancellable?
+    private var localAutoIndexSettingCancellable: AnyCancellable?
     private var indexConcurrencySettingCancellable: AnyCancellable?
     private var globalLocalSearchTask: Task<Void, Never>?
     private var profilesObserver: NSObjectProtocol?
+    private var launchSubscriptionTask: Task<Void, Never>?
+    private static var didRunLaunchSubscriptionCheck = false
 
     // MARK: - Active Remote Pane Convenience Accessors
 
@@ -325,6 +330,302 @@ final class WorkspaceViewModel: ObservableObject {
     func openSubscriptionSheet(paneID: UUID? = nil) {
         subscriptionSheetRemotePaneID = paneID ?? activeRemotePaneID
         showSubscriptionSheet = true
+    }
+
+    var hasAnyUnreadSubscriptionAlerts: Bool {
+        if remotePanes.contains(where: { !$0.changedSubscriptionResults.isEmpty }) {
+            return true
+        }
+        return globalSubscriptionResultsByServer.values.contains { list in
+            list.contains(where: \.hasNotableAlert)
+        }
+    }
+
+    var hasAnyGlobalSubscriptionChanges: Bool {
+        hasAnyUnreadSubscriptionAlerts
+    }
+
+    func globalSubscriptionResult(serverKey: String, resultID: String) -> SubscribedFolderCheckResult? {
+        globalSubscriptionResultsByServer[serverKey]?.first(where: { $0.id == resultID })
+    }
+
+    func checkAllSubscriptionsAcrossServers(isLaunchAuto: Bool = false) async {
+        guard !isCheckingAllSubscriptions else { return }
+        if isLaunchAuto {
+            guard settings.enableDirectorySnapshots && settings.autoCheckSubscriptionsOnLaunch else { return }
+        }
+        let allSubs = subscriptionStore.allSubscriptions()
+        guard !allSubs.isEmpty else { return }
+
+        let grouped = Dictionary(grouping: allSubs, by: \.serverKey)
+        isCheckingAllSubscriptions = true
+        defer { isCheckingAllSubscriptions = false }
+
+        let timeoutSec = settings.connectionTimeoutSeconds
+        let maxDepth = max(settings.subfolderScanDepth, 6)
+        let maxDirsPerSub = 512
+
+        var totalChecked = 0
+        var totalUpdatedFolders = 0
+
+        for (serverKey, subs) in grouped.sorted(by: { $0.key < $1.key }) {
+            if Task.isCancelled { break }
+            guard let profile = savedProfile(forServerKey: serverKey),
+                  profile.protocolType.supportsDirectoryListing else { continue }
+
+            // If a connected pane already has this server open, delegate to it so we don't clash on 1-slot servers.
+            if let openPane = connectedPane(forServerKey: serverKey) {
+                await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                    var resumed = false
+                    openPane.checkSubscribedFolders(manual: false, autoOpenSheetOnChanges: false) {
+                        if !resumed {
+                            resumed = true
+                            cont.resume()
+                        }
+                    }
+                }
+                let paneRes = openPane.subscriptionResults
+                globalSubscriptionResultsByServer[serverKey] = paneRes
+                totalChecked += paneRes.count
+                totalUpdatedFolders += paneRes.filter(\.hasNotableAlert).count
+                subscriptionRevision &+= 1
+                continue
+            }
+
+            let secret = vault.getSecret(for: profile.id.uuidString) ?? ""
+            let tempClient = RemoteClientFactory.makeClient(profile: profile, timeoutSeconds: timeoutSec)
+            let encOverride = profile.preferredEncoding
+            do {
+                _ = try await tempClient.connect(secret: secret) { _, _ in }
+            } catch {
+                await tempClient.disconnect()
+                continue
+            }
+
+            var serverResults: [SubscribedFolderCheckResult] = []
+            for sub in subs {
+                if Task.isCancelled { break }
+                let normRoot = ListingParser.normalizeRemotePath(sub.path)
+                var queue: [(path: String, name: String, depth: Int, parentWasNew: Bool)] = [
+                    (normRoot, sub.folderName, 0, false)
+                ]
+                var visited = Set<String>()
+                var newlyAddedDirPaths = Set<String>()
+                var subpathDiffs: [SubfolderUpdateSummary] = []
+                var rawSnapshots: [String: [RemoteItem]] = [:]
+                var rootFirstBaseline = false
+                var rootError: String?
+                var scanned = 0
+
+                while let next = queue.first, scanned < maxDirsPerSub {
+                    if Task.isCancelled { break }
+                    queue.removeFirst()
+                    guard visited.insert(next.path).inserted else { continue }
+
+                    do {
+                        let res = try await tempClient.listDirectoryForIndex(path: next.path, encodingOverride: encOverride) { _, _ in }
+                        scanned += 1
+                        let listedNorm = ListingParser.normalizeRemotePath(res.path)
+                        rawSnapshots[listedNorm] = res.items
+                        remoteIndexStore.updateDirectory(serverKey: serverKey, dirPath: res.path, items: res.items, persist: false)
+
+                        let isUnderNewParent = next.parentWasNew || newlyAddedDirPaths.contains(next.path)
+                        let diff = snapshotStore.inspectSubscribedDiff(
+                            serverKey: serverKey,
+                            path: res.path,
+                            items: res.items,
+                            parentWasNewlyAdded: isUnderNewParent,
+                            persistFirstBaseline: false
+                        )
+
+                        if next.depth == 0 && diff.isFirstVisit {
+                            rootFirstBaseline = true
+                        }
+                        if !diff.isFirstVisit {
+                            for addedItem in diff.addedItems where addedItem.isDirectory && !addedItem.isSymlink {
+                                newlyAddedDirPaths.insert(ListingParser.normalizeRemotePath(addedItem.path))
+                            }
+                        }
+                        if diff.hasChanges {
+                            subpathDiffs.append(SubfolderUpdateSummary(
+                                folderName: next.name,
+                                folderPath: listedNorm,
+                                isFirstVisit: false,
+                                baselineDate: diff.baselineDate,
+                                addedItems: diff.addedItems,
+                                modifiedItems: diff.modifiedItems,
+                                removedEntries: diff.removedEntries
+                            ))
+                        }
+
+                        if next.depth < maxDepth {
+                            for child in res.items where child.isDirectory && !child.isSymlink && child.name != ".git" {
+                                let childNorm = ListingParser.normalizeRemotePath(child.path)
+                                if !visited.contains(childNorm) {
+                                    let childIsNew = isUnderNewParent || newlyAddedDirPaths.contains(childNorm)
+                                    queue.append((childNorm, child.name, next.depth + 1, childIsNew))
+                                }
+                            }
+                        }
+                    } catch {
+                        if Task.isCancelled { break }
+                        if next.depth == 0 {
+                            rootError = settings.t("sub.errFolderMissing")
+                        }
+                    }
+                }
+
+                let checkedAt = Date()
+                let totalChanges = subpathDiffs.reduce(0) { $0 + $1.changeCount }
+                subscriptionStore.updateCheckMetadata(
+                    serverKey: serverKey,
+                    path: normRoot,
+                    checkedAt: checkedAt,
+                    changeCount: totalChanges,
+                    persist: false
+                )
+                var updatedSub = sub
+                updatedSub.lastCheckedAt = checkedAt
+                updatedSub.lastChangeCount = totalChanges
+                serverResults.append(SubscribedFolderCheckResult(
+                    subscription: updatedSub,
+                    checkedAt: checkedAt,
+                    isFirstBaseline: rootFirstBaseline,
+                    errorMessage: rootError,
+                    subpathDiffs: subpathDiffs.sorted { $0.folderPath.localizedStandardCompare($1.folderPath) == .orderedAscending },
+                    rawScannedSnapshots: rawSnapshots
+                ))
+            }
+
+            await tempClient.disconnect()
+            snapshotStore.flushAsync()
+            subscriptionStore.flushAsync()
+            remoteIndexStore.flushAsync(serverKey: serverKey)
+
+            globalSubscriptionResultsByServer[serverKey] = serverResults
+            if let openPane = connectedPane(forServerKey: serverKey) {
+                openPane.applyExternalSubscriptionResults(serverResults)
+            }
+            totalChecked += serverResults.count
+            totalUpdatedFolders += serverResults.filter(\.hasNotableAlert).count
+            subscriptionRevision &+= 1
+        }
+
+        if totalChecked > 0 {
+            if totalUpdatedFolders > 0 {
+                showToast(settings.tf("sub.toastLaunchUpdates", totalUpdatedFolders))
+            } else if !isLaunchAuto {
+                showToast(settings.tf("sub.toastLaunchAllClean", totalChecked))
+            }
+        }
+    }
+
+    func acknowledgeGlobalSubscriptionResult(serverKey: String, resultID: String, showToast: Bool = true) {
+        if let openPane = connectedPane(forServerKey: serverKey),
+           openPane.subscriptionResults.contains(where: { $0.id == resultID }) {
+            openPane.acknowledgeSubscriptionResult(resultID, showToast: showToast)
+            return
+        }
+        guard var list = globalSubscriptionResultsByServer[serverKey],
+              let idx = list.firstIndex(where: { $0.id == resultID }) else { return }
+        let target = list[idx]
+        for (path, items) in target.rawScannedSnapshots {
+            _ = snapshotStore.acknowledge(serverKey: serverKey, path: path, currentItems: items)
+        }
+        subscriptionStore.updateCheckMetadata(
+            serverKey: serverKey,
+            path: target.subscription.path,
+            checkedAt: Date(),
+            changeCount: 0,
+            persist: true
+        )
+        list[idx].subpathDiffs = []
+        list[idx].errorMessage = nil
+        list[idx].subscription.lastChangeCount = 0
+        globalSubscriptionResultsByServer[serverKey] = list
+        subscriptionRevision &+= 1
+        if showToast {
+            self.showToast(settings.t("vm.baselineSaved"))
+        }
+    }
+
+    func acknowledgeAllGlobalSubscriptionResults() {
+        for pane in remotePanes where !pane.changedSubscriptionResults.isEmpty {
+            pane.acknowledgeAllSubscriptionResults()
+        }
+        for (serverKey, list) in globalSubscriptionResultsByServer {
+            for r in list where r.hasNotableAlert {
+                acknowledgeGlobalSubscriptionResult(serverKey: serverKey, resultID: r.id, showToast: false)
+            }
+        }
+        showToast(settings.t("vm.baselineSaved"))
+    }
+
+    func connectedPane(forServerKey serverKey: String) -> RemotePaneSession? {
+        remotePanes.first { $0.isConnected && $0.activeProfile?.snapshotServerKey == serverKey }
+    }
+
+    func savedProfile(forServerKey serverKey: String) -> ConnectionProfile? {
+        profiles.first { $0.snapshotServerKey == serverKey }
+    }
+
+    /// One-click jumps to a subscribed folder: switches pane if already connected, connects saved profile if offline,
+    /// or opens the connection sheet prefilled from `serverKey` if no saved bookmark matches.
+    func jumpToSubscribedFolder(_ sub: SubscribedFolder) {
+        if let pane = connectedPane(forServerKey: sub.serverKey) {
+            selectRemotePane(pane.id)
+            Task { await pane.loadRemoteDirectory(path: sub.path) }
+            return
+        }
+
+        if let profile = savedProfile(forServerKey: sub.serverKey) {
+            if !activeRemotePane.isConnected {
+                selectRemotePane(activeRemotePane.id)
+                Task { await activeRemotePane.connect(to: profile, initialPathOverride: sub.path) }
+            } else if let idlePane = remotePanes.first(where: { !$0.isConnected }) {
+                selectRemotePane(idlePane.id)
+                Task { await idlePane.connect(to: profile, initialPathOverride: sub.path) }
+            } else if remotePanes.count < 4 {
+                _ = addRemotePane(connectProfile: profile, initialPath: sub.path)
+            } else {
+                selectRemotePane(activeRemotePane.id)
+                Task { await activeRemotePane.connect(to: profile, initialPathOverride: sub.path) }
+            }
+            return
+        }
+
+        // No saved profile matches: parse `scheme://user@host:port` to prefill connection sheet.
+        var prefilled = ConnectionProfile(name: sub.serverDisplayName, initialPath: sub.path)
+        if let comps = URLComponents(string: sub.serverKey) {
+            if let scheme = comps.scheme?.lowercased(), let parsedProto = ProtocolType(rawValue: scheme) {
+                prefilled.protocolType = parsedProto
+                prefilled.port = comps.port ?? parsedProto.defaultPort
+            }
+            if let user = comps.user {
+                if user == "anonymous" && prefilled.protocolType.isFTPFamily {
+                    prefilled.isAnonymous = true
+                } else if prefilled.protocolType == .s3 {
+                    prefilled.s3AccessKeyID = user
+                } else {
+                    prefilled.username = user
+                }
+            }
+            if prefilled.protocolType == .s3 {
+                if let host = comps.host, !host.isEmpty {
+                    prefilled.s3Endpoint = "https://\(host)"
+                }
+                let bucket = comps.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                if !bucket.isEmpty {
+                    prefilled.s3Bucket = bucket
+                }
+            } else if let host = comps.host {
+                prefilled.host = host
+            }
+        }
+        editingProfile = prefilled
+        editingProfileSecret = ""
+        showConnectionSheet = true
+        showToast(settings.tf("sub.profileNotFoundPrefilled", sub.serverDisplayName))
     }
 
     func selectRemotePane(_ id: UUID) {
@@ -442,14 +743,25 @@ final class WorkspaceViewModel: ObservableObject {
                     for pane in self.remotePanes where pane.isConnected && pane.canListDirectory && !pane.isBuildingRemoteIndex && !pane.remoteIndexCompleted {
                         pane.startAutoIndexingFromSettingToggle()
                     }
-                    if !self.isBuildingLocalIndex && !self.userStoppedLocalIndex &&
-                        (!self.localSearchIndexStore.isCompleted || !self.localSearchIndexStore.matchesShowHidden(self.settings.showHiddenLocalFiles)) {
-                        self.startWholeMacLocalIndex(priorityRoot: self.primaryLocalDirectoryURL.standardizedFileURL.path, resume: true)
-                    }
                 } else {
                     for pane in self.remotePanes where pane.isAutoBackgroundIndexing {
                         Task { await pane.pauseAutoBackgroundIndexing() }
                     }
+                }
+            }
+        localAutoIndexSettingCancellable = settings.$autoBuildLocalSearchIndex
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] enabled in
+                guard let self else { return }
+                if enabled {
+                    self.userStoppedLocalIndex = false
+                    if !self.isBuildingLocalIndex &&
+                        (!self.localSearchIndexStore.isCompleted || !self.localSearchIndexStore.matchesShowHidden(self.settings.showHiddenLocalFiles)) {
+                        self.startWholeMacLocalIndex(priorityRoot: self.primaryLocalDirectoryURL.standardizedFileURL.path, resume: true)
+                    }
+                } else if self.isBuildingLocalIndex {
+                    self.stopLocalIndexing()
                 }
             }
         indexConcurrencySettingCancellable = Publishers.CombineLatest(
@@ -465,6 +777,17 @@ final class WorkspaceViewModel: ObservableObject {
             }
         }
         startLocalIndexPersistenceAndMonitor()
+        if !Self.didRunLaunchSubscriptionCheck &&
+            settings.enableDirectorySnapshots &&
+            settings.autoCheckSubscriptionsOnLaunch &&
+            !subscriptionStore.allSubscriptions().isEmpty {
+            Self.didRunLaunchSubscriptionCheck = true
+            launchSubscriptionTask = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(700))
+                guard let self, !Task.isCancelled else { return }
+                await self.checkAllSubscriptionsAcrossServers(isLaunchAuto: true)
+            }
+        }
         profilesObserver = NotificationCenter.default.addObserver(
             forName: .yuanFTPProfilesDidChange,
             object: nil,
@@ -485,7 +808,8 @@ final class WorkspaceViewModel: ObservableObject {
             pane.$activeProfile.map { $0?.id }.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
             pane.$selectedRemoteIDs.map(\.count).removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
             pane.$remoteItems.map(\.count).removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
-            pane.$isScanningSubfolders.removeDuplicates().map { _ in () }.eraseToAnyPublisher()
+            pane.$isScanningSubfolders.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            pane.$subscriptionResults.map { $0.filter(\.hasNotableAlert).count }.removeDuplicates().map { _ in () }.eraseToAnyPublisher()
         ])
         remotePaneCancellables[pane.id] = structuralChanges.sink { [weak self] _ in
             self?.objectWillChange.send()
@@ -526,7 +850,7 @@ final class WorkspaceViewModel: ObservableObject {
             watchLocalPaneDirectory(id: pane.id, url: pane.directoryURL)
         }
 
-        // Load binary disk cache in the background; silently refresh if already warm.
+        // Load zero-copy mmap binary cache immediately (<1 ms); only auto-crawl if the dedicated toggle is ON.
         Task { [weak self] in
             let loaded = await Task.detached(priority: .userInitiated) {
                 store.loadFromDiskIfNeeded()
@@ -538,14 +862,13 @@ final class WorkspaceViewModel: ObservableObject {
                     self.globalLocalSearchCompleted = true
                     self.globalLocalSearchProgress = 1.0
                 }
-                // Silent background refresh keeps disk cache fresh without flickering results.
-                if !self.isBuildingLocalIndex && !self.userStoppedLocalIndex {
+                if self.settings.autoBuildLocalSearchIndex && !self.isBuildingLocalIndex && !self.userStoppedLocalIndex {
                     let staleSeconds = store.lastUpdatedAt.map { Date().timeIntervalSince($0) } ?? .infinity
-                    if staleSeconds > 120 || !store.isCompleted || !store.matchesShowHidden(self.settings.showHiddenLocalFiles) {
+                    if staleSeconds > 86_400 || !store.isCompleted || !store.matchesShowHidden(self.settings.showHiddenLocalFiles) {
                         self.startWholeMacLocalIndex(priorityRoot: priorityPath, resume: false, isSilentRefresh: true)
                     }
                 }
-            } else if !self.isBuildingLocalIndex && !self.userStoppedLocalIndex {
+            } else if self.settings.autoBuildLocalSearchIndex && !self.isBuildingLocalIndex && !self.userStoppedLocalIndex {
                 self.startWholeMacLocalIndex(priorityRoot: priorityPath, resume: true, isSilentRefresh: false)
             }
         }
@@ -607,9 +930,10 @@ final class WorkspaceViewModel: ObservableObject {
         stopAllLocalPaneWatchers()
         localFSMonitor?.stop()
         localFSMonitor = nil
-        localSearchIndexStore.saveToDiskNow()
         autoIndexSettingCancellable?.cancel()
         autoIndexSettingCancellable = nil
+        localAutoIndexSettingCancellable?.cancel()
+        localAutoIndexSettingCancellable = nil
         indexConcurrencySettingCancellable?.cancel()
         indexConcurrencySettingCancellable = nil
         localRefreshCoalesceTask?.cancel()
@@ -623,6 +947,12 @@ final class WorkspaceViewModel: ObservableObject {
         localSizeTasks.removeAll()
         globalLocalSearchTask?.cancel()
         globalLocalSearchTask = nil
+        launchSubscriptionTask?.cancel()
+        launchSubscriptionTask = nil
+        let store = localSearchIndexStore
+        await Task.detached(priority: .utility) {
+            store.flushIfDirty()
+        }.value
         if let observer = profilesObserver {
             NotificationCenter.default.removeObserver(observer)
             profilesObserver = nil
@@ -736,7 +1066,8 @@ final class WorkspaceViewModel: ObservableObject {
         if !initialQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             globalLocalSearchQuery = initialQuery
         }
-        if !isBuildingLocalIndex &&
+        if settings.autoBuildLocalSearchIndex &&
+            !isBuildingLocalIndex &&
             !userStoppedLocalIndex &&
             (!localSearchIndexStore.isCompleted || !localSearchIndexStore.matchesShowHidden(settings.showHiddenLocalFiles)) {
             startWholeMacLocalIndex(priorityRoot: targetLocalPaneForGlobalSearch()?.directoryURL.standardizedFileURL.path, resume: true)
@@ -1248,13 +1579,25 @@ final class WorkspaceViewModel: ObservableObject {
         localIndexPaused = !localSearchIndexStore.isCompleted && localSearchIndexStore.hasPartialIndex
     }
 
+    func clearLocalSearchIndexCache() {
+        stopLocalIndexing()
+        localSearchIndexStore.clear(removeDiskCache: true)
+        globalLocalSearchScannedCount = 0
+        globalLocalSearchCompleted = false
+        globalLocalSearchProgress = 0.0
+        localIndexPaused = false
+        localIndexPhase = 0
+        localIndexCurrentPath = ""
+        globalLocalSearchResults = []
+    }
+
     func rebuildLocalSearchIndex() {
         userStoppedLocalIndex = false
         localIndexPaused = false
         localIndexCancelFlag.cancel()
         localIndexTask?.cancel()
         localIndexTask = nil
-        localSearchIndexStore.clear()
+        localSearchIndexStore.clear(removeDiskCache: false)
         globalLocalSearchCompleted = false
         globalLocalSearchProgress = 0.02
         globalLocalSearchScannedCount = 0
@@ -1336,7 +1679,8 @@ final class WorkspaceViewModel: ObservableObject {
                         }
                     } else {
                         let now = CFAbsoluteTimeGetCurrent()
-                        if now - lastResearchTime >= 1.2 &&
+                        if self.showLocalGlobalSearch &&
+                            now - lastResearchTime >= 1.2 &&
                             !self.globalLocalSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             lastResearchTime = now
                             self.runInstantLocalSearchOnly()
@@ -1390,8 +1734,9 @@ final class WorkspaceViewModel: ObservableObject {
             return
         }
 
-        // Kick off whole-Mac background index if not yet completed and not manually stopped.
-        if !forceRebuildCache &&
+        // Kick off whole-Mac background index only when the dedicated setting is enabled.
+        if settings.autoBuildLocalSearchIndex &&
+            !forceRebuildCache &&
             !isBuildingLocalIndex &&
             !userStoppedLocalIndex &&
             (!localSearchIndexStore.isCompleted || !localSearchIndexStore.matchesShowHidden(settings.showHiddenLocalFiles)) {

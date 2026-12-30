@@ -484,6 +484,36 @@ extension L10n {
         "settings.update.availableSubtitle": "目前版本為 v%@，已落後於 GitHub 最新正式發布（僅在設定頁內提醒）。",
         "settings.update.downloadBtn": "下載新版 DMG",
         "settings.update.releaseNotesBtn": "查看 Release 詳情",
-        "settings.update.failed": "檢查更新失敗：%@"
+        "settings.update.failed": "檢查更新失敗：%@",
+
+        // Local Background Index Settings & Cache
+        "settings.section.localIndex": "本機檔案索引與快取",
+        "settings.autoBuildLocalIndex": "自動在背景建立並快取本機全磁碟檔案索引",
+        "settings.autoBuildLocalIndex.hint": "開啟後使用低優先權平行 getattrlistbulk 掃描並寫入零拷貝 mmap 二進位快取（local_index_v4.bin），結合 FSEvents 即時增量同步，不影響前景介面與磁碟回應。",
+        "settings.localIndex.statusReady": "已快取 %d 項 · %@ · 更新於 %@",
+        "settings.localIndex.statusBuilding": "正在背景建立索引 · 已掃描 %d 項 (%d%%)",
+        "settings.localIndex.statusEmpty": "尚未建立本機檔案索引快取",
+        "settings.localIndex.buildNow": "立即建立索引",
+        "settings.localIndex.rebuildNow": "重建本機索引",
+        "settings.localIndex.stopNow": "停止索引",
+        "settings.localIndex.clearCache": "清除快取",
+
+        // Search Bar Scope Separation
+        "search.currentFolderPlaceholder": "搜尋目前資料夾...",
+        "search.currentFolderHelp": "本資料夾搜尋（僅篩選目前目錄）",
+        "search.localGlobalBtnHelp": "本機全域搜尋（檢索全磁碟檔案，不佔用目前資料夾）",
+        "search.remoteGlobalBtnHelp": "遠端全域搜尋（跨目錄檢索伺服器檔案）",
+
+        // Top Toolbar Subscribed Folders
+        "toolbar.subscribedFolders": "已訂閱資料夾",
+        "sub.connectAndJump": "連線並跳轉",
+        "sub.otherServersSection": "其他站點已訂閱資料夾 (%d)",
+        "sub.profileNotFoundPrefilled": "未找到「%@」的已儲存設定，已預填連線資訊",
+        "settings.autoCheckSubscriptionsOnLaunch": "開啟軟體時自動重新整理全部已訂閱資料夾的更新資料",
+        "settings.autoCheckSubscriptionsOnLaunch.hint": "僅在開啟軟體啟動時自動於背景連線各已訂閱站點，拉取一次最新目錄並比對變動（不會持續定時輪詢）；關閉後僅在手動連線站點或點擊「重新檢查」時更新。",
+        "sub.recheckAllServersBtn": "重新整理全部站點",
+        "sub.launchCheckingProgress": "正在背景重新整理全部已訂閱站點...",
+        "sub.toastLaunchUpdates": "啟動檢查完成：發現 %d 個已訂閱資料夾有更新",
+        "sub.toastLaunchAllClean": "啟動檢查完成：%d 個已訂閱資料夾暫無變動"
     ]
 }

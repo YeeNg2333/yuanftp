@@ -484,6 +484,36 @@ extension L10n {
         "settings.update.availableSubtitle": "Die installierte Version v%@ ist älter als das neueste GitHub-Release (Hinweis nur in Einstellungen).",
         "settings.update.downloadBtn": "DMG laden",
         "settings.update.releaseNotesBtn": "Release ansehen",
-        "settings.update.failed": "Update-Prüfung fehlgeschlagen: %@"
+        "settings.update.failed": "Update-Prüfung fehlgeschlagen: %@",
+
+        // Local Background Index Settings & Cache
+        "settings.section.localIndex": "Lokaler Dateiindex & Cache",
+        "settings.autoBuildLocalIndex": "Lokalen Dateiindex automatisch im Hintergrund aufbauen & cachen",
+        "settings.autoBuildLocalIndex.hint": "Nutzt paralleles getattrlistbulk mit niedriger Priorität, Zero-Copy-mmap-Binärcache (local_index_v4.bin) und FSEvents-Delta-Sync ohne UI-Ruckler.",
+        "settings.localIndex.statusReady": "%d Einträge im Cache · %@ · Stand %@",
+        "settings.localIndex.statusBuilding": "Indizierung läuft · %d gescannt (%d%%)",
+        "settings.localIndex.statusEmpty": "Noch kein lokaler Index-Cache vorhanden",
+        "settings.localIndex.buildNow": "Jetzt indizieren",
+        "settings.localIndex.rebuildNow": "Neu aufbauen",
+        "settings.localIndex.stopNow": "Stoppen",
+        "settings.localIndex.clearCache": "Cache leeren",
+
+        // Search Bar Scope Separation
+        "search.currentFolderPlaceholder": "Diesen Ordner filtern...",
+        "search.currentFolderHelp": "Ordnersuche (nur aktuelles Verzeichnis filtern)",
+        "search.localGlobalBtnHelp": "Lokale globale Suche (auf dem gesamten Mac ohne Ordnerwechsel)",
+        "search.remoteGlobalBtnHelp": "Entfernte globale Suche (über alle Serverordner)",
+
+        // Top Toolbar Subscribed Folders
+        "toolbar.subscribedFolders": "Abonnierte Ordner",
+        "sub.connectAndJump": "Verbinden & öffnen",
+        "sub.otherServersSection": "Abonnierte Ordner anderer Server (%d)",
+        "sub.profileNotFoundPrefilled": "Kein gespeichertes Profil für „%@“ gefunden. Verbindungsdaten wurden vorausgefüllt.",
+        "settings.autoCheckSubscriptionsOnLaunch": "Alle abonnierten Ordner beim App-Start aktualisieren",
+        "settings.autoCheckSubscriptionsOnLaunch.hint": "Läuft nur einmal beim Öffnen der App im Hintergrund, um abonnierte Server zu prüfen (kein dauerhaftes Polling).",
+        "sub.recheckAllServersBtn": "Alle Server prüfen",
+        "sub.launchCheckingProgress": "Abonnierte Server werden im Hintergrund geprüft...",
+        "sub.toastLaunchUpdates": "Startprüfung abgeschlossen: %d abonnierte(r) Ordner aktualisiert",
+        "sub.toastLaunchAllClean": "Startprüfung abgeschlossen: %d abonnierte(r) Ordner unverändert"
     ]
 }

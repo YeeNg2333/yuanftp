@@ -484,6 +484,36 @@ extension L10n {
         "settings.update.availableSubtitle": "La versión actual v%@ está desactualizada respecto a GitHub Releases (solo se avisa en Ajustes).",
         "settings.update.downloadBtn": "Descargar DMG",
         "settings.update.releaseNotesBtn": "Ver release",
-        "settings.update.failed": "Error al comprobar: %@"
+        "settings.update.failed": "Error al comprobar: %@",
+
+        // Local Background Index Settings & Cache
+        "settings.section.localIndex": "Índice local y caché",
+        "settings.autoBuildLocalIndex": "Crear y cachear índice local en segundo plano automáticamente",
+        "settings.autoBuildLocalIndex.hint": "Usa getattrlistbulk paralelo de baja prioridad, caché binaria mmap sin copia (local_index_v4.bin) y sincronización FSEvents sin bloquear la interfaz.",
+        "settings.localIndex.statusReady": "%d elementos en caché · %@ · Actualizado %@",
+        "settings.localIndex.statusBuilding": "Indexando en segundo plano · %d escaneados (%d%%)",
+        "settings.localIndex.statusEmpty": "Aún no hay caché de índice local",
+        "settings.localIndex.buildNow": "Crear índice ahora",
+        "settings.localIndex.rebuildNow": "Reconstruir índice",
+        "settings.localIndex.stopNow": "Detener",
+        "settings.localIndex.clearCache": "Limpiar caché",
+
+        // Search Bar Scope Separation
+        "search.currentFolderPlaceholder": "Filtrar esta carpeta...",
+        "search.currentFolderHelp": "Búsqueda en esta carpeta (solo filtra el directorio actual)",
+        "search.localGlobalBtnHelp": "Búsqueda global local (busca en todo el Mac sin ocupar esta carpeta)",
+        "search.remoteGlobalBtnHelp": "Búsqueda global remota (busca en todos los directorios del servidor)",
+
+        // Top Toolbar Subscribed Folders
+        "toolbar.subscribedFolders": "Carpetas suscritas",
+        "sub.connectAndJump": "Conectar e ir",
+        "sub.otherServersSection": "Carpetas suscritas en otros servidores (%d)",
+        "sub.profileNotFoundPrefilled": "No se encontró un perfil guardado para \"%@\". Se han prellenado los datos.",
+        "settings.autoCheckSubscriptionsOnLaunch": "Actualizar todas las carpetas suscritas al abrir la app",
+        "settings.autoCheckSubscriptionsOnLaunch.hint": "Se ejecuta una sola vez al iniciar la aplicación en segundo plano para consultar cada servidor suscrito (sin sondeo continuo).",
+        "sub.recheckAllServersBtn": "Actualizar todos",
+        "sub.launchCheckingProgress": "Actualizando todos los servidores suscritos...",
+        "sub.toastLaunchUpdates": "Revisión inicial: %d carpeta(s) suscrita(s) con cambios",
+        "sub.toastLaunchAllClean": "Revisión inicial: %d carpeta(s) sin cambios"
     ]
 }

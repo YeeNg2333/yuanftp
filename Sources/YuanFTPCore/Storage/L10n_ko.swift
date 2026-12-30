@@ -484,6 +484,36 @@ extension L10n {
         "settings.update.availableSubtitle": "현재 버전 v%@은(는) 최신 GitHub 릴리스보다 이전 버전입니다 (설정에서만 알림).",
         "settings.update.downloadBtn": "DMG 다운로드",
         "settings.update.releaseNotesBtn": "릴리스 보기",
-        "settings.update.failed": "업데이트 확인 실패: %@"
+        "settings.update.failed": "업데이트 확인 실패: %@",
+
+        // Local Background Index Settings & Cache
+        "settings.section.localIndex": "로컬 파일 인덱스 및 캐시",
+        "settings.autoBuildLocalIndex": "백그라운드에서 로컬 파일 인덱스 자동 생성 및 캐시",
+        "settings.autoBuildLocalIndex.hint": "낮은 우선순위 병렬 getattrlistbulk 스캔, 제로카피 mmap 바이너리 캐시(local_index_v4.bin), 실시간 FSEvents 동기화로 UI 지연 없이 검색합니다.",
+        "settings.localIndex.statusReady": "캐시됨 %d개 · %@ · 업데이트 %@",
+        "settings.localIndex.statusBuilding": "백그라운드 인덱싱 중 · %d개 스캔 (%d%%)",
+        "settings.localIndex.statusEmpty": "아직 로컬 인덱스 캐시가 없습니다",
+        "settings.localIndex.buildNow": "지금 생성",
+        "settings.localIndex.rebuildNow": "다시 빌드",
+        "settings.localIndex.stopNow": "중지",
+        "settings.localIndex.clearCache": "캐시 지우기",
+
+        // Search Bar Scope Separation
+        "search.currentFolderPlaceholder": "현재 폴더 검색...",
+        "search.currentFolderHelp": "현재 폴더만 필터링 검색",
+        "search.localGlobalBtnHelp": "로컬 전역 검색 (현재 폴더를 유지하며 Mac 전체 검색)",
+        "search.remoteGlobalBtnHelp": "원격 전역 검색 (서버 하위 폴더 전체 검색)",
+
+        // Top Toolbar Subscribed Folders
+        "toolbar.subscribedFolders": "구독한 폴더",
+        "sub.connectAndJump": "연결 후 이동",
+        "sub.otherServersSection": "다른 서버의 구독 폴더 (%d)",
+        "sub.profileNotFoundPrefilled": "\"%@\"의 저장된 프로필을 찾지 못해 연결 정보를 미리 채웠습니다",
+        "settings.autoCheckSubscriptionsOnLaunch": "앱 실행 시 모든 구독 폴더 업데이트 자동 새로고침",
+        "settings.autoCheckSubscriptionsOnLaunch.hint": "앱을 처음 실행할 때 한 번만 백그라운드에서 각 구독 서버에 연결해 변경 사항을 확인합니다(지속 폴링 없음). 끄면 수동 연결 또는 다시 확인 시에만 업데이트됩니다.",
+        "sub.recheckAllServersBtn": "모든 서버 새로고침",
+        "sub.launchCheckingProgress": "모든 구독 서버를 백그라운드에서 새로고침 중...",
+        "sub.toastLaunchUpdates": "시작 확인 완료: 구독 폴더 %d개에 업데이트가 있습니다",
+        "sub.toastLaunchAllClean": "시작 확인 완료: 구독 폴더 %d개에 변경 사항이 없습니다"
     ]
 }

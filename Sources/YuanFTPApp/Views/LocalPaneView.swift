@@ -290,13 +290,31 @@ private struct SingleLocalPaneCard: View {
                 } else {
                     FinderNavIconButton(
                         systemImage: "magnifyingglass",
-                        isActive: vm.showLocalGlobalSearch,
+                        isActive: filteringActive,
                         compact: isNarrow,
-                        helpText: settings.t("remote.filterPlaceholder")
+                        helpText: settings.t("search.currentFolderHelp")
                     ) {
                         vm.focusLocalPane(pane.id)
                         showInlineFilter = true
                         DispatchQueue.main.async { isFilterFieldFocused = true }
+                    }
+                }
+                FinderGlobalSearchButton(
+                    compact: isNarrow,
+                    isActive: vm.showLocalGlobalSearch && (vm.globalLocalTargetPaneID ?? vm.activeLocalPaneID) == pane.id,
+                    helpText: settings.t("search.localGlobalBtnHelp")
+                ) {
+                    let isTargetOpen = vm.showLocalGlobalSearch && (vm.globalLocalTargetPaneID ?? vm.activeLocalPaneID) == pane.id
+                    let q = pane.searchQuery
+                    if isTargetOpen && q.isEmpty {
+                        vm.showLocalGlobalSearch = false
+                    } else {
+                        if !q.isEmpty, let idx = vm.localPanes.firstIndex(where: { $0.id == pane.id }) {
+                            vm.localPanes[idx].searchQuery = ""
+                        }
+                        showInlineFilter = false
+                        vm.focusLocalPane(pane.id)
+                        vm.openLocalGlobalSearch(initialQuery: q, paneID: pane.id)
                     }
                 }
             }
@@ -398,32 +416,15 @@ private struct SingleLocalPaneCard: View {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 10, weight: .medium))
                 .foregroundStyle(.secondary)
-            TextField(settings.t("remote.filterPlaceholder"), text: searchQueryBinding)
+            TextField(settings.t("search.currentFolderPlaceholder"), text: searchQueryBinding)
                 .textFieldStyle(.plain)
                 .font(.caption)
                 .focused($isFilterFieldFocused)
-                .frame(minWidth: cardWidthTier == .narrow ? 36 : 88, maxWidth: cardWidthTier == .narrow ? .infinity : 108)
+                .frame(minWidth: cardWidthTier == .narrow ? 44 : 104, maxWidth: cardWidthTier == .narrow ? .infinity : 148)
                 .onExitCommand {
                     searchQueryBinding.wrappedValue = ""
                     showInlineFilter = false
                 }
-            Button {
-                let q = pane.searchQuery
-                if let idx = vm.localPanes.firstIndex(where: { $0.id == pane.id }) {
-                    vm.localPanes[idx].searchQuery = ""
-                }
-                showInlineFilter = false
-                vm.openLocalGlobalSearch(initialQuery: q, paneID: pane.id)
-            } label: {
-                Text(settings.t("search.scope.global"))
-                    .font(.system(size: 9.5, weight: .medium))
-                    .foregroundStyle(Color.accentColor)
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 1)
-                    .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
-            }
-            .buttonStyle(.plain)
-            .persistentTooltip(settings.t("search.openWindow.help"))
             Button {
                 searchQueryBinding.wrappedValue = ""
                 showInlineFilter = false

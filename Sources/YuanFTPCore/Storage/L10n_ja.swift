@@ -484,6 +484,36 @@ extension L10n {
         "settings.update.availableSubtitle": "現在の v%@ は GitHub の最新リリースより古いです（設定画面内のみで通知）。",
         "settings.update.downloadBtn": "新版 DMG をダウンロード",
         "settings.update.releaseNotesBtn": "リリース詳細を見る",
-        "settings.update.failed": "更新確認に失敗しました：%@"
+        "settings.update.failed": "更新確認に失敗しました：%@",
+
+        // Local Background Index Settings & Cache
+        "settings.section.localIndex": "ローカルファイルインデックスとキャッシュ",
+        "settings.autoBuildLocalIndex": "バックグラウンドでローカルインデックスを自動作成・キャッシュ",
+        "settings.autoBuildLocalIndex.hint": "低優先度の並列 getattrlistbulk スキャンとゼロコピー mmap バイナリキャッシュ（local_index_v4.bin）、FSEvents 差分同期を使用し、UI やディスクを重くしません。",
+        "settings.localIndex.statusReady": "キャッシュ %d 件 · %@ · 更新 %@",
+        "settings.localIndex.statusBuilding": "バックグラウンドでインデックス作成中 · %d 件スキャン (%d%%)",
+        "settings.localIndex.statusEmpty": "ローカルインデックスキャッシュは未作成です",
+        "settings.localIndex.buildNow": "今すぐ作成",
+        "settings.localIndex.rebuildNow": "再構築",
+        "settings.localIndex.stopNow": "停止",
+        "settings.localIndex.clearCache": "キャッシュを消去",
+
+        // Search Bar Scope Separation
+        "search.currentFolderPlaceholder": "このフォルダを検索...",
+        "search.currentFolderHelp": "現在のフォルダ内のみを絞り込み検索",
+        "search.localGlobalBtnHelp": "ローカル全体検索（現在のフォルダを保ったまま Mac 全体を検索）",
+        "search.remoteGlobalBtnHelp": "リモート全体検索（サーバー内の複数フォルダを横断検索）",
+
+        // Top Toolbar Subscribed Folders
+        "toolbar.subscribedFolders": "購読済みフォルダ",
+        "sub.connectAndJump": "接続して移動",
+        "sub.otherServersSection": "他のサーバーの購読済みフォルダ (%d)",
+        "sub.profileNotFoundPrefilled": "「%@」の保存済み設定が見つからないため、接続情報を自動入力しました",
+        "settings.autoCheckSubscriptionsOnLaunch": "アプリ起動時にすべての購読済みフォルダを自動更新",
+        "settings.autoCheckSubscriptionsOnLaunch.hint": "アプリ起動時に一度だけバックグラウンドで各購読サーバーへ接続して差分を確認します（定期ポーリングは行いません）。オフ時は接続時または手動確認時のみ更新されます。",
+        "sub.recheckAllServersBtn": "全サーバーを更新",
+        "sub.launchCheckingProgress": "すべての購読サーバーをバックグラウンド更新中...",
+        "sub.toastLaunchUpdates": "起動時チェック完了：%d 件の購読フォルダに更新があります",
+        "sub.toastLaunchAllClean": "起動時チェック完了：%d 件の購読フォルダに変更はありません"
     ]
 }

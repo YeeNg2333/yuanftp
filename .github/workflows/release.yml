@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version number to build and release (without leading v, e.g. 1.2.6)'
+        description: 'Version number to build and release (without leading v, e.g. 1.2.7)'
         required: false
         type: string
 
@@ -45,7 +45,7 @@ jobs:
         run: swift test --verbose --no-parallel
 
       - name: Package and verify DMG
-        run: APP_VERSION="$APP_VERSION" ./scripts/package_dmg.sh
+        run: APP_VERSION="$APP_VERSION" ./scripts/ci_package.sh
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.version != '')

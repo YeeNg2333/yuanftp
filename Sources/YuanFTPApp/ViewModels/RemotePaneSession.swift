@@ -287,7 +287,8 @@ final class RemotePaneSession: ObservableObject, Identifiable {
         let q = remoteSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         var list = remoteItems.map { item -> RemoteItem in
             var copy = item
-            if let cnt = folderUpdateCounts[item.path] {
+            let normItemPath = ListingParser.normalizeRemotePath(item.path)
+            if let cnt = folderUpdateCounts[normItemPath] {
                 copy.childUpdateCount = cnt
             }
             if item.isDirectory {
@@ -390,6 +391,13 @@ final class RemotePaneSession: ObservableObject, Identifiable {
                     if willAutoIndex && !self.userStoppedIndexingThisSession {
                         self.scheduleAutoIndexStart(delayMs: 1200)
                     }
+                }
+                let serverKey = profile.snapshotServerKey
+                if let cachedLaunchResults = workspace?.globalSubscriptionResultsByServer[serverKey], !cachedLaunchResults.isEmpty {
+                    subscriptionResults = cachedLaunchResults
+                    reapplySubscriptionUpdateCounts()
+                    showSubscriptionPushBanner = !changedSubscriptionResults.isEmpty
+                    workspace?.subscriptionRevision &+= 1
                 }
                 let hasSubsToCheck = isConnected
                     && settings.enableDirectorySnapshots
@@ -1024,7 +1032,7 @@ final class RemotePaneSession: ObservableObject, Identifiable {
         let displayName = profile.displayTitle
 
         if subscribed {
-            var needingBaseline: [RemoteItem] = []
+            var targetsToBaseline: [RemoteItem] = []
             for item in dirs {
                 let norm = ListingParser.normalizeRemotePath(item.path)
                 subscriptionStore.subscribe(
@@ -1033,9 +1041,7 @@ final class RemotePaneSession: ObservableObject, Identifiable {
                     path: norm,
                     folderName: item.name
                 )
-                if !snapshotStore.hasBaseline(serverKey: serverKey, path: norm) {
-                    needingBaseline.append(item)
-                }
+                targetsToBaseline.append(item)
             }
             workspace?.subscriptionRevision &+= 1
             if dirs.count == 1, let single = dirs.first {
@@ -1043,8 +1049,10 @@ final class RemotePaneSession: ObservableObject, Identifiable {
             } else {
                 workspace?.showToast(settings.tf("sub.toastBaselineReady", dirs.count))
             }
-            if isConnected && !needingBaseline.isEmpty {
-                captureSubscriptionBaselines(for: needingBaseline)
+            // Always walk descendant folders recursively so nested child folders also get baselines,
+            // even if the parent folder itself was already visited before subscribing.
+            if isConnected && !targetsToBaseline.isEmpty {
+                captureSubscriptionBaselines(for: targetsToBaseline)
             }
         } else {
             for item in dirs {
@@ -1064,6 +1072,7 @@ final class RemotePaneSession: ObservableObject, Identifiable {
         if changedSubscriptionResults.isEmpty {
             showSubscriptionPushBanner = false
         }
+        workspace?.globalSubscriptionResultsByServer[profile.snapshotServerKey] = subscriptionResults
         workspace?.subscriptionRevision &+= 1
         if showToast {
             let name = norm == "/" ? "/" : (norm as NSString).lastPathComponent
@@ -1092,7 +1101,7 @@ final class RemotePaneSession: ObservableObject, Identifiable {
         let workerProfile = makeWorkerProfile(from: profile)
         let secret = vault.getSecret(for: profile.id.uuidString) ?? ""
         let timeoutSec = settings.connectionTimeoutSeconds
-        let maxDepth = min(max(settings.subfolderScanDepth, 2), 3)
+        let maxDepth = max(settings.subfolderScanDepth, 6)
         let targets = items.map { (path: ListingParser.normalizeRemotePath($0.path), name: $0.name) }
 
         Task { [weak self] in
@@ -1110,13 +1119,16 @@ final class RemotePaneSession: ObservableObject, Identifiable {
                     Task { await w.disconnect() }
                 }
             }
+            if worker == nil, let pendingLoad = self.activeDirectoryLoadTask {
+                _ = try? await pendingLoad.value
+            }
             guard let activeWorker = worker ?? (!self.isLoadingRemote && self.activeDirectoryLoadTask == nil ? mainClient : nil) else { return }
             for target in targets {
                 if Task.isCancelled || !self.isConnected { break }
                 var queue: [(path: String, depth: Int)] = [(target.path, 0)]
                 var visited = Set<String>()
                 var scanned = 0
-                while let next = queue.first, scanned < 64, !Task.isCancelled && self.isConnected {
+                while let next = queue.first, scanned < 512, !Task.isCancelled && self.isConnected {
                     queue.removeFirst()
                     guard visited.insert(next.path).inserted else { continue }
                     guard let res = try? await activeWorker.listDirectoryForIndex(path: next.path, encodingOverride: encOverride, log: { _, _ in }) else { continue }
@@ -1179,8 +1191,8 @@ final class RemotePaneSession: ObservableObject, Identifiable {
         let workerProfile = makeWorkerProfile(from: profile)
         let secret = vault.getSecret(for: profile.id.uuidString) ?? ""
         let timeoutSec = settings.connectionTimeoutSeconds
-        let maxDepth = min(max(settings.subfolderScanDepth, 2), 3)
-        let maxDirsPerSub = 64
+        let maxDepth = max(settings.subfolderScanDepth, 6)
+        let maxDirsPerSub = 512
         let originPath = ListingParser.normalizeRemotePath(remotePath)
         let ackGenAtStart = subscriptionAckGenerationByID
 
@@ -1215,6 +1227,9 @@ final class RemotePaneSession: ObservableObject, Identifiable {
             }
 
             let usingDedicated = (dedicatedWorker != nil)
+            if !usingDedicated, let pendingLoad = self.activeDirectoryLoadTask {
+                _ = try? await pendingLoad.value
+            }
             if !usingDedicated && (self.isLoadingRemote || self.activeDirectoryLoadTask != nil) {
                 onComplete?()
                 return
@@ -1388,6 +1403,8 @@ final class RemotePaneSession: ObservableObject, Identifiable {
                 }
             }
             self.subscriptionResults = finalizedResults
+            self.reapplySubscriptionUpdateCounts()
+            self.workspace?.globalSubscriptionResultsByServer[serverKey] = finalizedResults
             self.workspace?.subscriptionRevision &+= 1
 
             let alertResults = finalizedResults.filter(\.hasNotableAlert)
@@ -1479,6 +1496,7 @@ final class RemotePaneSession: ObservableObject, Identifiable {
         if changedSubscriptionResults.isEmpty {
             showSubscriptionPushBanner = false
         }
+        workspace?.globalSubscriptionResultsByServer[serverKey] = subscriptionResults
         workspace?.subscriptionRevision &+= 1
         workspace?.syncAcknowledgedPathsAcrossPanes(
             serverKey: serverKey,
@@ -2776,6 +2794,47 @@ final class RemotePaneSession: ObservableObject, Identifiable {
         selectedRemoteIDs = [item.id]
     }
 
+    func applyExternalSubscriptionResults(_ results: [SubscribedFolderCheckResult]) {
+        subscriptionResults = results
+        reapplySubscriptionUpdateCounts()
+        showSubscriptionPushBanner = !changedSubscriptionResults.isEmpty
+        workspace?.subscriptionRevision &+= 1
+    }
+
+    func reapplySubscriptionUpdateCounts() {
+        for result in subscriptionResults where result.hasChanges {
+            for subDiff in result.subpathDiffs where subDiff.changeCount > 0 {
+                var cursor = ListingParser.normalizeRemotePath(subDiff.folderPath)
+                while true {
+                    if folderUpdateCounts[cursor, default: 0] < subDiff.changeCount {
+                        folderUpdateCounts[cursor] = subDiff.changeCount
+                    }
+                    if cursor == "/" { break }
+                    let parent = ListingParser.parentRemotePath(of: cursor)
+                    if parent == cursor { break }
+                    cursor = parent
+                }
+            }
+        }
+        // Also roll up cumulative child counts strictly for each subscription's totalChangeCount.
+        var totalsByAncestor: [String: Int] = [:]
+        for result in subscriptionResults where result.hasChanges {
+            for subDiff in result.subpathDiffs where subDiff.changeCount > 0 {
+                var cursor = ListingParser.normalizeRemotePath(subDiff.folderPath)
+                while true {
+                    totalsByAncestor[cursor, default: 0] += subDiff.changeCount
+                    if cursor == "/" { break }
+                    let parent = ListingParser.parentRemotePath(of: cursor)
+                    if parent == cursor { break }
+                    cursor = parent
+                }
+            }
+        }
+        for (path, total) in totalsByAncestor where folderUpdateCounts[path, default: 0] < total {
+            folderUpdateCounts[path] = total
+        }
+    }
+
     private func startAutoBackgroundScan() {
         guard isConnected, canListDirectory, let client, let profile = activeProfile else { return }
         let childFolders = remoteItems.filter { $0.isDirectory && !$0.isSymlink }
@@ -2783,6 +2842,7 @@ final class RemotePaneSession: ObservableObject, Identifiable {
 
         cancelBackgroundScan()
         folderUpdateCounts.removeAll()
+        reapplySubscriptionUpdateCounts()
         isAutoScanning = true
         subfolderSummaries = []
         let originalPath = ListingParser.normalizeRemotePath(remotePath)
@@ -2841,6 +2901,7 @@ final class RemotePaneSession: ObservableObject, Identifiable {
                 encOverride: encOverride,
                 emitProtocolLogs: false
             )
+            self.reapplySubscriptionUpdateCounts()
             guard !Task.isCancelled, self.isConnected, self.remotePath == originalPath else { return }
             if dedicatedWorkers.isEmpty {
                 _ = try? await client.listDirectory(path: originalPath, encodingOverride: encOverride) { _, _ in }
@@ -2866,6 +2927,7 @@ final class RemotePaneSession: ObservableObject, Identifiable {
         await cancelBackgroundScanAndWait()
         await yieldIndexingForForegroundOperation()
         folderUpdateCounts.removeAll()
+        reapplySubscriptionUpdateCounts()
         isScanningSubfolders = true
         subfolderSummaries = []
         workspace?.subfolderSheetRemotePaneID = id
@@ -2936,6 +2998,7 @@ final class RemotePaneSession: ObservableObject, Identifiable {
     ) async {
         let maxDirs = 2_500
         let serverKey = profile.snapshotServerKey
+        let subscribedPrefixes = subscribedFoldersForCurrentServer.map { ListingParser.normalizeRemotePath($0.path) }
         let normOrigin = ListingParser.normalizeRemotePath(originPath)
         var visited = Set<String>()
         var inFlight = Set<String>()
@@ -2975,12 +3038,23 @@ final class RemotePaneSession: ObservableObject, Identifiable {
                             self.sessionFreshDirs[ListingParser.normalizeRemotePath(res.path)] = CFAbsoluteTimeGetCurrent()
                             self.remoteIndexStore.updateDirectory(serverKey: serverKey, dirPath: res.path, items: res.items, persist: false)
                             self.refreshRemoteIndexStats()
-                            let diff = self.snapshotStore.recordAndDiff(
-                                serverKey: serverKey,
-                                path: res.path,
-                                items: res.items,
-                                persist: false
-                            )
+                            let listedNorm = ListingParser.normalizeRemotePath(res.path)
+                            let isUnderSub = subscribedPrefixes.contains { pfx in
+                                pfx == "/" || listedNorm == pfx || listedNorm.hasPrefix(pfx + "/")
+                            }
+                            let diff = isUnderSub
+                                ? self.snapshotStore.inspectSubscribedDiff(
+                                    serverKey: serverKey,
+                                    path: res.path,
+                                    items: res.items,
+                                    persistFirstBaseline: false
+                                )
+                                : self.snapshotStore.recordAndDiff(
+                                    serverKey: serverKey,
+                                    path: res.path,
+                                    items: res.items,
+                                    persist: false
+                                )
                             if diff.hasChanges {
                                 // Propagate update counts across the folder itself AND every ancestor below originPath.
                                 var cursor = ListingParser.normalizeRemotePath(res.path)

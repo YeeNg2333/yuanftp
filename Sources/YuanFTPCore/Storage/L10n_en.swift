@@ -484,6 +484,36 @@ extension L10n {
         "settings.update.availableSubtitle": "Current version v%@ is behind the latest GitHub Release (shown in Settings only).",
         "settings.update.downloadBtn": "Download DMG",
         "settings.update.releaseNotesBtn": "View Release",
-        "settings.update.failed": "Update check failed: %@"
+        "settings.update.failed": "Update check failed: %@",
+
+        // Local Background Index Settings & Cache
+        "settings.section.localIndex": "Local File Index & Cache",
+        "settings.autoBuildLocalIndex": "Automatically build & cache local file index in background",
+        "settings.autoBuildLocalIndex.hint": "Uses low-priority parallel getattrlistbulk crawling with a zero-copy mmap binary cache (local_index_v4.bin) and real-time FSEvents delta sync without stalling the UI.",
+        "settings.localIndex.statusReady": "Cached %d items · %@ · Updated %@",
+        "settings.localIndex.statusBuilding": "Indexing in background · %d items scanned (%d%%)",
+        "settings.localIndex.statusEmpty": "No local file index cache yet",
+        "settings.localIndex.buildNow": "Build Index Now",
+        "settings.localIndex.rebuildNow": "Rebuild Local Index",
+        "settings.localIndex.stopNow": "Stop Indexing",
+        "settings.localIndex.clearCache": "Clear Cache",
+
+        // Search Bar Scope Separation
+        "search.currentFolderPlaceholder": "Filter this folder...",
+        "search.currentFolderHelp": "Current folder search (filter this directory only)",
+        "search.localGlobalBtnHelp": "Local global search (search across your Mac without replacing this folder)",
+        "search.remoteGlobalBtnHelp": "Remote global search (search across server directories)",
+
+        // Top Toolbar Subscribed Folders
+        "toolbar.subscribedFolders": "Subscribed Folders",
+        "sub.connectAndJump": "Connect & Jump",
+        "sub.otherServersSection": "Subscribed Folders on Other Servers (%d)",
+        "sub.profileNotFoundPrefilled": "No saved profile found for \"%@\". Connection fields have been prefilled.",
+        "settings.autoCheckSubscriptionsOnLaunch": "Auto-refresh all subscribed folders when app launches",
+        "settings.autoCheckSubscriptionsOnLaunch.hint": "Runs once in the background at app launch to connect to each subscribed server and compare snapshots (no continuous polling). When off, updates only run on connect or manual Recheck.",
+        "sub.recheckAllServersBtn": "Refresh All Servers",
+        "sub.launchCheckingProgress": "Refreshing all subscribed servers in background...",
+        "sub.toastLaunchUpdates": "Launch check complete: %d subscribed folder(s) updated",
+        "sub.toastLaunchAllClean": "Launch check complete: %d subscribed folder(s) unchanged"
     ]
 }

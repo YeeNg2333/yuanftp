@@ -509,6 +509,36 @@ extension L10n {
         "settings.update.availableSubtitle": "当前版本为 v%@，已落后于 GitHub 最新正式发布（仅在设置页内提醒）。",
         "settings.update.downloadBtn": "下载新版 DMG",
         "settings.update.releaseNotesBtn": "查看 Release 详情",
-        "settings.update.failed": "检查更新失败：%@"
+        "settings.update.failed": "检查更新失败：%@",
+
+        // Local Background Index Settings & Cache
+        "settings.section.localIndex": "本地文件索引与缓存",
+        "settings.autoBuildLocalIndex": "自动在后台建立并缓存本地全盘文件索引",
+        "settings.autoBuildLocalIndex.hint": "开启后使用低优先级并行 getattrlistbulk 扫描并写入零拷贝 mmap 二进制缓存（local_index_v4.bin），结合 FSEvents 实时增量同步，不占用前台界面与磁盘响应。",
+        "settings.localIndex.statusReady": "已缓存 %d 项 · %@ · 更新于 %@",
+        "settings.localIndex.statusBuilding": "正在后台建立索引 · 已扫描 %d 项 (%d%%)",
+        "settings.localIndex.statusEmpty": "尚未建立本地文件索引缓存",
+        "settings.localIndex.buildNow": "立即建立索引",
+        "settings.localIndex.rebuildNow": "重建本地索引",
+        "settings.localIndex.stopNow": "停止索引",
+        "settings.localIndex.clearCache": "清除缓存",
+
+        // Search Bar Scope Separation
+        "search.currentFolderPlaceholder": "搜当前文件夹...",
+        "search.currentFolderHelp": "本文件夹搜索（仅筛选当前目录）",
+        "search.localGlobalBtnHelp": "本地全局搜索（检索全盘文件，不占用当前文件夹）",
+        "search.remoteGlobalBtnHelp": "远端全局搜索（跨目录检索服务器文件）",
+
+        // Top Toolbar Subscribed Folders
+        "toolbar.subscribedFolders": "已订阅文件夹",
+        "sub.connectAndJump": "连接并跳转",
+        "sub.otherServersSection": "其他站点已订阅文件夹 (%d)",
+        "sub.profileNotFoundPrefilled": "未找到「%@」的已保存配置，已预填连接信息",
+        "settings.autoCheckSubscriptionsOnLaunch": "打开软件时自动刷新全部已订阅文件夹的更新数据",
+        "settings.autoCheckSubscriptionsOnLaunch.hint": "仅在打开软件启动时自动在后台连接各已订阅站点，拉取一次最新目录并对比变动（不会持续定时轮询）；关闭后仅在手动连接站点或点击「重新检查」时更新。",
+        "sub.recheckAllServersBtn": "刷新全部站点",
+        "sub.launchCheckingProgress": "正在后台刷新全部已订阅站点...",
+        "sub.toastLaunchUpdates": "启动检查完成：发现 %d 个已订阅文件夹有更新",
+        "sub.toastLaunchAllClean": "启动检查完成：%d 个已订阅文件夹暂无变动"
     ]
 }

@@ -484,6 +484,36 @@ extension L10n {
         "settings.update.availableSubtitle": "La version actuelle v%@ est antérieure à la dernière release GitHub (affiché uniquement ici).",
         "settings.update.downloadBtn": "Télécharger le DMG",
         "settings.update.releaseNotesBtn": "Voir la release",
-        "settings.update.failed": "Échec de vérification : %@"
+        "settings.update.failed": "Échec de vérification : %@",
+
+        // Local Background Index Settings & Cache
+        "settings.section.localIndex": "Index local et cache",
+        "settings.autoBuildLocalIndex": "Construire et mettre en cache l’index local en arrière-plan",
+        "settings.autoBuildLocalIndex.hint": "Utilise getattrlistbulk en parallèle basse priorité, un cache binaire mmap sans copie (local_index_v4.bin) et FSEvents temps réel sans bloquer l’interface.",
+        "settings.localIndex.statusReady": "%d éléments en cache · %@ · Mis à jour %@",
+        "settings.localIndex.statusBuilding": "Indexation en arrière-plan · %d scannés (%d%%)",
+        "settings.localIndex.statusEmpty": "Aucun cache d’index local",
+        "settings.localIndex.buildNow": "Indexer maintenant",
+        "settings.localIndex.rebuildNow": "Reconstruire l’index",
+        "settings.localIndex.stopNow": "Arrêter",
+        "settings.localIndex.clearCache": "Vider le cache",
+
+        // Search Bar Scope Separation
+        "search.currentFolderPlaceholder": "Filtrer ce dossier...",
+        "search.currentFolderHelp": "Recherche locale (filtrer uniquement ce dossier)",
+        "search.localGlobalBtnHelp": "Recherche globale locale (sur tout le Mac sans remplacer ce dossier)",
+        "search.remoteGlobalBtnHelp": "Recherche globale distante (dans tous les dossiers du serveur)",
+
+        // Top Toolbar Subscribed Folders
+        "toolbar.subscribedFolders": "Dossiers abonnés",
+        "sub.connectAndJump": "Connecter et ouvrir",
+        "sub.otherServersSection": "Dossiers abonnés sur d’autres serveurs (%d)",
+        "sub.profileNotFoundPrefilled": "Aucun profil enregistré trouvé pour « %@ ». Champs préremplis.",
+        "settings.autoCheckSubscriptionsOnLaunch": "Actualiser tous les dossiers abonnés au lancement",
+        "settings.autoCheckSubscriptionsOnLaunch.hint": "S’exécute une seule fois à l’ouverture de l’application pour interroger chaque serveur abonné en arrière-plan (sans interrogation continue).",
+        "sub.recheckAllServersBtn": "Tout actualiser",
+        "sub.launchCheckingProgress": "Actualisation des serveurs abonnés en arrière-plan...",
+        "sub.toastLaunchUpdates": "Vérification au lancement : %d dossier(s) abonné(s) mis à jour",
+        "sub.toastLaunchAllClean": "Vérification au lancement : %d dossier(s) inchangé(s)"
     ]
 }

@@ -251,6 +251,47 @@ struct FinderNavIconButton: View {
     }
 }
 
+/// Compact macOS Finder-style global search button: native SF Symbol `magnifyingglass`
+/// paired tightly with a small "全" glyph so `[🔍] [🔍全] [+] [⋯]` share identical stroke weight and baseline.
+struct FinderGlobalSearchButton: View {
+    var compact: Bool = false
+    var isActive: Bool = false
+    var helpText: String = ""
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 5, style: .continuous)
+        let fg: Color = isActive ? .white : Color.primary.opacity(0.82)
+
+        Button(action: action) {
+            HStack(spacing: 1) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: compact ? 10.5 : 11.5, weight: .medium))
+                Text("全")
+                    .font(.system(size: compact ? 7.5 : 8.5, weight: .semibold))
+                    .baselineOffset(-0.5)
+            }
+            .foregroundStyle(fg)
+            .padding(.horizontal, compact ? 3 : 4)
+            .frame(minWidth: compact ? 22 : 26)
+            .frame(height: 22)
+            .background(
+                shape.fill(
+                    isActive
+                        ? Color.accentColor
+                        : (isHovered ? Color.primary.opacity(0.08) : Color.clear)
+                )
+            )
+            .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .onHover { isHovered = $0 }
+        .persistentTooltip(helpText)
+    }
+}
+
 // MARK: - Persistent Hover Tooltip Controller (Immune to NSToolTipManager Auto-Dismissal)
 
 private final class TooltipBubbleNSView: NSView {

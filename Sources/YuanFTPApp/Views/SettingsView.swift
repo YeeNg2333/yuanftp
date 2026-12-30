@@ -9,9 +9,21 @@ struct SettingsView: View {
     @ObservedObject private var updateChecker = AppUpdateChecker.shared
     @State private var activePolicyTab: LegalPolicyTab?
     @State private var activeGuideTab: UserGuideTab?
+    @State private var localIndexEntryCount: Int = 0
+    @State private var localIndexCacheBytes: Int64 = 0
+    @State private var localIndexUpdatedAt: Date?
+    @State private var localIndexBuilding: (scanned: Int, progress: Double)?
 
     private var currentAppVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.2.5"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.2.7"
+    }
+
+    private func refreshLocalIndexStatus() {
+        let store = LocalSearchIndexStore.shared
+        localIndexEntryCount = store.entryCount
+        localIndexCacheBytes = store.cacheFileSizeBytes
+        localIndexUpdatedAt = store.lastUpdatedAt
+        localIndexBuilding = WorkspaceRegistry.shared.localIndexBuildingSnapshot
     }
 
     var body: some View {
@@ -55,6 +67,11 @@ struct SettingsView: View {
                     Text(settings.t("settings.autoCheckSubscriptions.hint"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                    Toggle(settings.t("settings.autoCheckSubscriptionsOnLaunch"), isOn: $settings.autoCheckSubscriptionsOnLaunch)
+                        .disabled(!settings.enableDirectorySnapshots)
+                    Text(settings.t("settings.autoCheckSubscriptionsOnLaunch.hint"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                     Stepper(settings.tf("settings.scanDepth", settings.subfolderScanDepth), value: $settings.subfolderScanDepth, in: 1...10)
                     Toggle(settings.t("settings.autoIndexOnConnect"), isOn: $settings.autoBuildSearchIndexOnConnect)
                     Text(settings.t("settings.autoIndexOnConnect.hint"))
@@ -79,6 +96,62 @@ struct SettingsView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
+                }
+
+                Section(settings.t("settings.section.localIndex")) {
+                    Toggle(settings.t("settings.autoBuildLocalIndex"), isOn: $settings.autoBuildLocalSearchIndex)
+                    Text(settings.t("settings.autoBuildLocalIndex.hint"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        if let build = localIndexBuilding {
+                            let pct = Int((min(1.0, max(0.0, build.progress)) * 100).rounded())
+                            Text(settings.tf("settings.localIndex.statusBuilding", build.scanned, pct))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                            ProgressView(value: min(1.0, max(0.0, build.progress)), total: 1.0)
+                                .progressViewStyle(.linear)
+                        } else if localIndexEntryCount > 0 {
+                            let sizeText = ByteSizeFormatter.format(localIndexCacheBytes)
+                            let updatedText = TimeCalibrator.formatLocal(localIndexUpdatedAt)
+                            Text(settings.tf("settings.localIndex.statusReady", localIndexEntryCount, sizeText, updatedText))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        } else {
+                            Text(settings.t("settings.localIndex.statusEmpty"))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        HStack(spacing: 8) {
+                            if localIndexBuilding != nil {
+                                Button(settings.t("settings.localIndex.stopNow")) {
+                                    WorkspaceRegistry.shared.stopLocalIndexBuild()
+                                    refreshLocalIndexStatus()
+                                }
+                                .controlSize(.small)
+                            } else {
+                                Button(settings.t(localIndexEntryCount > 0 ? "settings.localIndex.rebuildNow" : "settings.localIndex.buildNow")) {
+                                    WorkspaceRegistry.shared.triggerLocalIndexRebuild(forceClear: localIndexEntryCount > 0)
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                                        refreshLocalIndexStatus()
+                                    }
+                                }
+                                .controlSize(.small)
+                            }
+
+                            Button(settings.t("settings.localIndex.clearCache")) {
+                                WorkspaceRegistry.shared.clearLocalIndexCache()
+                                refreshLocalIndexStatus()
+                            }
+                            .controlSize(.small)
+                            .disabled(localIndexEntryCount == 0 && localIndexCacheBytes == 0 && localIndexBuilding == nil)
+                        }
+                    }
+                    .padding(.vertical, 2)
                 }
 
                 Section(settings.t("settings.section.transfer")) {
@@ -278,8 +351,20 @@ struct SettingsView: View {
         .sheet(item: $activeGuideTab) { tab in
             UserGuideSheet(settings: settings, initialTab: tab)
         }
+        .onAppear {
+            refreshLocalIndexStatus()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: LocalSearchIndexStore.didChangeNotification)) { _ in
+            refreshLocalIndexStatus()
+        }
         .task {
             await updateChecker.checkIfNeeded(currentVersion: currentAppVersion, force: false)
+        }
+        .task(id: localIndexBuilding != nil) {
+            while !Task.isCancelled && WorkspaceRegistry.shared.localIndexBuildingSnapshot != nil {
+                try? await Task.sleep(for: .milliseconds(450))
+                refreshLocalIndexStatus()
+            }
         }
     }
 }
