@@ -471,6 +471,19 @@ extension L10n {
         "search.serverLimitMatchedAuto": "已自動識別並匹配遠端伺服器最大並行上限（%d 路連線）",
         "search.serverLimitSharedAuto": "已自動識別：遠端伺服器僅允許單連線（1 路）；索引較慢源於遠端伺服器並行連線限制",
         "remote.bgIndexingWithWorkers": "背景索引 %d%% · %d路",
-        "remote.bgIndexingLimited": "背景索引 %d%% · 限%d路"
+        "remote.bgIndexingLimited": "背景索引 %d%% · 限%d路",
+
+        // Settings-Only GitHub Update Checker
+        "settings.github": "GitHub 儲存庫",
+        "settings.update.checkBtn": "檢查更新",
+        "settings.update.checking": "正在檢查...",
+        "settings.update.upToDate": "已是最新版",
+        "settings.update.upToDateDetail": "目前已是 GitHub Releases 最新版本（檢查時間：%@）",
+        "settings.update.availableBadge": "發現新版本 v%@",
+        "settings.update.availableTitle": "偵測到新版本 v%@，建議更新",
+        "settings.update.availableSubtitle": "目前版本為 v%@，已落後於 GitHub 最新正式發布（僅在設定頁內提醒）。",
+        "settings.update.downloadBtn": "下載新版 DMG",
+        "settings.update.releaseNotesBtn": "查看 Release 詳情",
+        "settings.update.failed": "檢查更新失敗：%@"
     ]
 }

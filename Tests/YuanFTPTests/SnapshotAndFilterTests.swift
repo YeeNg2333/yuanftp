@@ -1171,4 +1171,150 @@ struct SnapshotAndFilterTests {
         #expect(subs.count == 1)
         #expect(subs[0].lastChangeCount == 0)
     }
+
+    @Test func appUpdateCheckerSemanticVersionComparison() {
+        #expect(AppUpdateChecker.normalizeVersion(" v1.2.5+build125 ") == "1.2.5")
+        #expect(AppUpdateChecker.isVersion("v1.2.5", newerThan: "1.2.4"))
+        #expect(AppUpdateChecker.isVersion("1.2.10", newerThan: "1.2.9"))
+        #expect(AppUpdateChecker.isVersion("1.3.0", newerThan: "1.2.9"))
+        #expect(AppUpdateChecker.isVersion("2.0", newerThan: "1.9.9"))
+        #expect(AppUpdateChecker.isVersion("1.2.5", newerThan: "1.2.5-beta.1"))
+        #expect(!AppUpdateChecker.isVersion("v1.2.5", newerThan: "1.2.5"))
+        #expect(!AppUpdateChecker.isVersion("1.2.4", newerThan: "1.2.5"))
+        #expect(!AppUpdateChecker.isVersion("1.2.5-beta.1", newerThan: "1.2.5"))
+    }
+
+    @MainActor
+    @Test func appUpdateCheckerParsesGitHubReleaseAndCachesRequests() async throws {
+        let singleJSON = """
+        {
+          "tag_name": "v1.2.6",
+          "name": "YuanFTP v1.2.6",
+          "body": "Bug fixes and improvements",
+          "html_url": "https://github.com/qianyu0620/yuanftp/releases/tag/v1.2.6",
+          "draft": false,
+          "prerelease": false,
+          "published_at": "2026-12-30T12:00:00Z",
+          "assets": [
+            {
+              "name": "YuanFTP-1.2.6-arm64.dmg",
+              "browser_download_url": "https://github.com/qianyu0620/yuanftp/releases/download/v1.2.6/YuanFTP-1.2.6-arm64.dmg"
+            },
+            {
+              "name": "YuanFTP-1.2.6-arm64.dmg.sha256",
+              "browser_download_url": "https://github.com/qianyu0620/yuanftp/releases/download/v1.2.6/YuanFTP-1.2.6-arm64.dmg.sha256"
+            }
+          ]
+        }
+        """.data(using: .utf8)!
+
+        let parsedSingle = try #require(AppUpdateChecker.parseReleaseJSON(singleJSON))
+        #expect(parsedSingle.version == "1.2.6")
+        #expect(parsedSingle.tagName == "v1.2.6")
+        #expect(parsedSingle.dmgDownloadURL?.lastPathComponent == "YuanFTP-1.2.6-arm64.dmg")
+
+        let listWithDraftJSON = """
+        [
+          {
+            "tag_name": "v9.9.9",
+            "html_url": "https://github.com/qianyu0620/yuanftp/releases/tag/v9.9.9",
+            "draft": true
+          },
+          {
+            "tag_name": "v1.2.6",
+            "name": "YuanFTP v1.2.6",
+            "html_url": "https://github.com/qianyu0620/yuanftp/releases/tag/v1.2.6",
+            "draft": false,
+            "assets": []
+          }
+        ]
+        """.data(using: .utf8)!
+
+        let parsedList = try #require(AppUpdateChecker.parseReleaseJSON(listWithDraftJSON))
+        #expect(parsedList.version == "1.2.6")
+
+        // Verify caching + force refresh + upToDate vs updateAvailable using a mock URLProtocol.
+        MockUpdateURLProtocol.reset(payload: singleJSON)
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockUpdateURLProtocol.self]
+        let session = URLSession(configuration: config)
+
+        let suiteName = "com.yuanftp.tests.updater.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let checker = AppUpdateChecker(
+            defaults: defaults,
+            latestAPIURL: URL(string: "https://mock.yuanftp.local/releases/latest")!,
+            fallbackListAPIURL: URL(string: "https://mock.yuanftp.local/releases?per_page=1")!,
+            urlSession: session,
+            cacheTTL: 3600
+        )
+
+        await checker.checkIfNeeded(currentVersion: "1.2.5", force: false)
+        if case .updateAvailable(let cur, let release, _) = checker.status {
+            #expect(cur == "1.2.5")
+            #expect(release.version == "1.2.6")
+            #expect(release.dmgDownloadURL?.lastPathComponent == "YuanFTP-1.2.6-arm64.dmg")
+        } else {
+            Issue.record("Expected updateAvailable status, got \(checker.status)")
+        }
+        #expect(MockUpdateURLProtocol.requestCount == 1)
+
+        // Second non-forced check must hit cache without making a network request.
+        await checker.checkIfNeeded(currentVersion: "1.2.5", force: false)
+        #expect(MockUpdateURLProtocol.requestCount == 1)
+
+        // Forced check refreshes from endpoint; matching version reports upToDate.
+        await checker.checkIfNeeded(currentVersion: "1.2.6", force: true)
+        if case .upToDate(let cur, let latest, _) = checker.status {
+            #expect(cur == "1.2.6")
+            #expect(latest == "1.2.6")
+        } else {
+            Issue.record("Expected upToDate status, got \(checker.status)")
+        }
+        #expect(MockUpdateURLProtocol.requestCount == 2)
+    }
+}
+
+private final class MockUpdateURLProtocol: URLProtocol, @unchecked Sendable {
+    private static let lock = NSLock()
+    private static var _payload = Data()
+    private static var _requestCount = 0
+
+    static var requestCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return _requestCount
+    }
+
+    static func reset(payload: Data) {
+        lock.lock()
+        _payload = payload
+        _requestCount = 0
+        lock.unlock()
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let data: Data
+        Self.lock.lock()
+        Self._requestCount += 1
+        data = Self._payload
+        Self.lock.unlock()
+
+        let response = HTTPURLResponse(
+            url: request.url!,
+            statusCode: 200,
+            httpVersion: "HTTP/1.1",
+            headerFields: ["Content-Type": "application/json"]
+        )!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: data)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
 }

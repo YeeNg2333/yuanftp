@@ -90,7 +90,7 @@ struct LegalPolicySheet: View {
     private static let licenseZhHans = """
     YuanFTP 软件许可协议 — MITNC-1.0（禁止二开与商用附加限制版）
     版权所有 © 2026 qianyujinyuan (https://www.qianyujinyuan.top/)。保留所有权利。
-    生效日期：2026-12-30 · 适用版本：1.2.4 及后续官方版本
+    生效日期：2026-12-30 · 适用版本：1.2.5 及后续官方版本
 
     一、协议基础与附加限制
     YuanFTP 采用 MITNC-1.0（MIT Non-Commercial License 1.0）协议授权，并附加版权所有人明确声明的「禁止二次开发（No Derivative Works）」与「禁止商用（No Commercial Use）」强制限制条款。如通用 MITNC-1.0 条款与本附加限制存在冲突，一律以本附加限制条款为准。
@@ -119,7 +119,7 @@ struct LegalPolicySheet: View {
     private static let licenseZhHant = """
     YuanFTP 軟體授權協議 — MITNC-1.0（禁止二開與商用附加限制版）
     版權所有 © 2026 qianyujinyuan (https://www.qianyujinyuan.top/)。保留所有權利。
-    生效日期：2026-12-30 · 適用版本：1.2.4 及後續官方版本
+    生效日期：2026-12-30 · 適用版本：1.2.5 及後續官方版本
 
     一、協議基礎與附加限制
     YuanFTP 採用 MITNC-1.0（MIT Non-Commercial License 1.0）協議授權，並附加「禁止二次開發（No Derivative Works）」與「禁止商用（No Commercial Use）」強制限制條款。如有衝突，以本附加限制條款為準。
@@ -143,7 +143,7 @@ struct LegalPolicySheet: View {
     private static let licenseEn = """
     YuanFTP Software License — MITNC-1.0 (No-Derivatives & Non-Commercial Edition)
     Copyright © 2026 qianyujinyuan (https://www.qianyujinyuan.top/). All Rights Reserved.
-    Effective Date: 2026-12-30 · Version: 1.2.4 and subsequent official releases
+    Effective Date: 2026-12-30 · Version: 1.2.5 and subsequent official releases
 
     1. License Basis & Additional Restrictions
     YuanFTP is licensed under MITNC-1.0 (MIT Non-Commercial License 1.0) with explicit additional No-Derivative-Works and No-Commercial-Use restrictions. If generic MITNC-1.0 terms conflict with these restrictions, these additional restrictions prevail.
@@ -174,7 +174,7 @@ struct LegalPolicySheet: View {
     一、核心原则
     • 无需注册与登录：不收集姓名、手机号、邮箱或任何个人身份信息。
     • 零遥测、零统计、零广告：不包含任何第三方统计 SDK、行为追踪、崩溃自动上报或后台静默联网逻辑。
-    • 仅按指令联网：仅在你主动连接/传输时与目标 FTP / FTPS / SFTP / TFTP / S3 服务器直接通信（不经过作者服务器）。主页与爱发电外链仅在你主动点击时由系统浏览器打开。
+    • 仅按指令联网：仅在你主动连接/传输时与目标 FTP / FTPS / SFTP / TFTP / S3 服务器直接通信（不经过作者服务器）。当你打开「设置」页或点击「检查更新」时，软件会向 GitHub Releases（api.github.com/repos/qianyu0620/yuanftp/releases/latest）发送一次只读 GET 请求对比版本号（不上传任何个人或设备数据，本地缓存 6 小时），仅在设置页内提示更新。主页、GitHub 与爱发电外链仅在你主动点击时由系统浏览器打开。
 
     二、本机存储的数据与位置（绝不上传）
     • 服务器书签配置（不含明文密码）：
@@ -210,7 +210,7 @@ struct LegalPolicySheet: View {
     一、核心原則
     • 無需註冊與登入，不收集任何個人身分資訊。
     • 零遙測、零統計、零廣告，無任何背景靜默回傳。
-    • 僅在你主動操作時直接連線至目標 FTP / FTPS / SFTP / TFTP / S3 伺服器，不經過作者伺服器。
+    • 僅在你主動操作時直接連線至目標 FTP / FTPS / SFTP / TFTP / S3 伺服器，不經過作者伺服器。開啟「設定」頁或點擊「檢查更新」時，會向 GitHub Releases（api.github.com/repos/qianyu0620/yuanftp/releases/latest）發送唯讀 GET 請求比對版本號（不上傳任何個人資料，本地快取 6 小時），僅於設定頁內提醒。
 
     二、本機儲存資料與位置（絕不上傳）
     • 伺服器書籤（不含明文密碼）：~/Library/Application Support/YuanFTP/profiles.json
@@ -232,7 +232,7 @@ struct LegalPolicySheet: View {
     1. Core Principles
     • No Accounts Required: No registration, login, or personal identity collection.
     • Zero Telemetry & Zero Ads: No analytics SDKs, no tracking, no automatic crash uploads, and no background phone-home.
-    • Direct Connections Only: Network connections are made strictly to the FTP / FTPS / SFTP / TFTP / S3 servers you specify. External links open in your default browser only when explicitly clicked.
+    • Direct Connections Only: Network connections are made strictly to the FTP / FTPS / SFTP / TFTP / S3 servers you specify. Opening Settings or clicking "Check for Updates" sends a read-only GET request to GitHub Releases (api.github.com/repos/qianyu0620/yuanftp/releases/latest) with zero personal/device data uploaded (cached for 6 hours); update notices appear exclusively inside Settings. External links open in your default browser only when explicitly clicked.
 
     2. Local-Only Data Stored on Your Mac
     • Bookmarks (no plaintext secrets):

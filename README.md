@@ -10,7 +10,7 @@
 
 <p>
   <a href="https://github.com/qianyu0620/yuanftp/releases">
-    <img src="https://img.shields.io/badge/version-1.2.4-0071e3?style=flat-square" alt="Version 1.2.4" />
+    <img src="https://img.shields.io/badge/version-1.2.5-0071e3?style=flat-square" alt="Version 1.2.5" />
   </a>
   <img src="https://img.shields.io/badge/macOS-14.0%2B%20%7C%20Apple%20Silicon-111111?style=flat-square&logo=apple&logoColor=white" alt="macOS 14.0+ Apple Silicon" />
   <img src="https://img.shields.io/badge/Swift-5.10%2B-F05138?style=flat-square&logo=swift&logoColor=white" alt="Swift 5.10+" />
@@ -59,7 +59,7 @@
 | 🔍 **全盘 & 远端全局模糊/拼音搜索** | 本地 `YFL3` 二进制索引 + `FSEvents` 实时增量更新 + Spotlight 回退；远端支持断点续索、递归文件夹总大小缓存、**当前目录优先排序**及离线汉字拼音首字母/模糊匹配 |
 | 🚀 **多端点加速 & 自适应并发** | 大文件支持多端点分片并行下载（2–8 路）与断点续传；远端索引提供「自动识别最大化并发」与「手动指定（1–12 路）」互斥模式，自动匹配服务器并发上限并清晰提示 |
 | 🔄 **断线自动回连 & 前台优先** | 遭遇服务器空闲踢出（`421`）或挂起状态（`451`）自动重连并重试；前台浏览目录或传输时自动让出后台索引槽位，杜绝卡死 |
-| 🌍 **8 国语言 · 纯净无打扰** | 支持跟随系统、简体中文、繁體中文、English、日本語、한국어、Deutsch、Français、Español；内置 `.DS_Store` / `._*` 上传过滤开关（可在设置中自由启停）与悬停即停提示 |
+| 🌍 **8 国语言 · 纯净无打扰** | 支持跟随系统、简体中文、繁體中文、English、日本語、한국어、Deutsch、Français、Español；内置 `.DS_Store` / `._*` 上传过滤开关、悬停即停提示，以及**仅在设置页内提示**的 GitHub Releases 版本检测 |
 
 ---
 
@@ -237,7 +237,7 @@ YuanFTP/
 
 ## 🔒 本地存储与隐私安全
 
-YuanFTP 坚持「**纯本地、零上报、零追踪**」原则，所有数据仅存储在你的 Mac 本机（详见 [`PRIVACY.md`](PRIVACY.md)）：
+YuanFTP 坚持「**纯本地、零上报、零追踪**」原则，所有数据仅存储在你的 Mac 本机；仅在打开「设置」页或点击「检查更新」时向 GitHub Releases（`api.github.com/repos/qianyu0620/yuanftp/releases/latest`）发起只读版本比对（本地缓存 6 小时、不上传任何个人或设备数据，且仅在设置页内提醒）。详见 [`PRIVACY.md`](PRIVACY.md)：
 
 | 数据项 | 内容说明 | 本机位置 |
 | --- | --- | --- |
@@ -252,10 +252,11 @@ YuanFTP 坚持「**纯本地、零上报、零追踪**」原则，所有数据�
 ## 📋 版本记录
 
 <details>
-<summary><strong>点击展开历史版本更新日志（v1.2.4 → v1.0.x）</strong></summary>
+<summary><strong>点击展开历史版本更新日志（v1.2.5 → v1.0.x）</strong></summary>
 
 | 版本 | 核心更新内容 |
 | --- | --- |
+| **v1.2.5** | 新增**仅限设置页内提醒**的 GitHub Releases 自动版本检测（数据源：`qianyu0620/yuanftp`），支持 6 小时本地缓存、手动「检查更新」、语义版本比较、落后时一键下载新版 DMG 或跳转 Release 详情，并同步 8 国语言与隐私政策说明（`74/74` 测试通过）。 |
 | **v1.2.4** | 修复混合编码（GBK + UTF-8）同名文件导致快照基线被覆盖、「已知晓」后重连反复弹出更新推送的问题；引入 `rawNameBytes` 字节指纹 ID 与 `mutationGeneration` 代次防覆盖落盘；完善绿/橙横幅与多窗格「已知晓」跨入口同步、重复建连守卫及后台 worker 种子继承（`72/72` 测试通过）。 |
 | **v1.2.3** | 新增远端索引并发模式（**自动识别最大化并发** vs **手动 1–12 路**互斥开关），支持探测远端并发上限并在 UI 明确提示速度受服务器限制；增加前台操作主动让渡索引逻辑。 |
 | **v1.2.2** | 全面代码审计与性能优化：零分配 ASCII 模糊评分与深度排序、符号链接循环防护、拖拽防误触、底部抽屉可拖拽调节高度、窄窗格布局加固及死代码清理。 |

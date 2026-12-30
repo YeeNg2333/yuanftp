@@ -471,6 +471,19 @@ extension L10n {
         "search.serverLimitMatchedAuto": "원격 서버 최대 동시 연결 한도(%d개)를 자동 감지했습니다.",
         "search.serverLimitSharedAuto": "자동 감지: 원격 서버가 단일 연결만 허용합니다. 느린 속도는 서버 제한 때문입니다.",
         "remote.bgIndexingWithWorkers": "인덱싱 %d%% · %d개",
-        "remote.bgIndexingLimited": "인덱싱 %d%% · 제한%d"
+        "remote.bgIndexingLimited": "인덱싱 %d%% · 제한%d",
+
+        // Settings-Only GitHub Update Checker
+        "settings.github": "GitHub 저장소",
+        "settings.update.checkBtn": "업데이트 확인",
+        "settings.update.checking": "확인 중...",
+        "settings.update.upToDate": "최신 버전",
+        "settings.update.upToDateDetail": "GitHub Releases의 최신 버전을 사용 중입니다 (확인: %@).",
+        "settings.update.availableBadge": "새 버전 v%@",
+        "settings.update.availableTitle": "새 버전 v%@ 업데이트가 있습니다",
+        "settings.update.availableSubtitle": "현재 버전 v%@은(는) 최신 GitHub 릴리스보다 이전 버전입니다 (설정에서만 알림).",
+        "settings.update.downloadBtn": "DMG 다운로드",
+        "settings.update.releaseNotesBtn": "릴리스 보기",
+        "settings.update.failed": "업데이트 확인 실패: %@"
     ]
 }

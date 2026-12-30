@@ -1,12 +1,18 @@
 import SwiftUI
+import AppKit
 import YuanFTPCore
 
 struct SettingsView: View {
     @ObservedObject var settings: AppSettings
     var isSheet: Bool = false
     @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var updateChecker = AppUpdateChecker.shared
     @State private var activePolicyTab: LegalPolicyTab?
     @State private var activeGuideTab: UserGuideTab?
+
+    private var currentAppVersion: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.2.5"
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -91,12 +97,113 @@ struct SettingsView: View {
                 }
 
                 Section(settings.t("settings.section.about")) {
-                    LabeledContent(
-                        settings.t("settings.version"),
-                        value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.2.4"
-                    )
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 8) {
+                            Text(settings.t("settings.version"))
+                            Spacer()
+                            Text("v\(currentAppVersion)")
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+
+                            switch updateChecker.status {
+                            case .upToDate:
+                                Label(settings.t("settings.update.upToDate"), systemImage: "checkmark.circle.fill")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.green)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(Color.green.opacity(0.12), in: Capsule())
+                            case .updateAvailable(_, let release, _):
+                                Text(settings.tf("settings.update.availableBadge", release.version))
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.orange)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(Color.orange.opacity(0.14), in: Capsule())
+                            default:
+                                EmptyView()
+                            }
+
+                            Button {
+                                Task {
+                                    await updateChecker.checkIfNeeded(currentVersion: currentAppVersion, force: true)
+                                }
+                            } label: {
+                                if case .checking = updateChecker.status {
+                                    HStack(spacing: 4) {
+                                        ProgressView()
+                                            .controlSize(.mini)
+                                        Text(settings.t("settings.update.checking"))
+                                    }
+                                } else {
+                                    Label(settings.t("settings.update.checkBtn"), systemImage: "arrow.triangle.2.circlepath")
+                                }
+                            }
+                            .controlSize(.small)
+                            .disabled({
+                                if case .checking = updateChecker.status { return true }
+                                return false
+                            }())
+                        }
+
+                        switch updateChecker.status {
+                        case .updateAvailable(let current, let release, _):
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "arrow.down.app.fill")
+                                        .foregroundStyle(.orange)
+                                    Text(settings.tf("settings.update.availableTitle", release.version))
+                                        .font(.callout.weight(.semibold))
+                                }
+                                Text(settings.tf("settings.update.availableSubtitle", current))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                HStack(spacing: 8) {
+                                    Button {
+                                        NSWorkspace.shared.open(release.dmgDownloadURL ?? release.htmlURL)
+                                    } label: {
+                                        Label(settings.t("settings.update.downloadBtn"), systemImage: "arrow.down.circle.fill")
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .controlSize(.small)
+
+                                    Button(settings.t("settings.update.releaseNotesBtn")) {
+                                        NSWorkspace.shared.open(release.htmlURL)
+                                    }
+                                    .controlSize(.small)
+                                }
+                                .padding(.top, 2)
+                            }
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .strokeBorder(Color.orange.opacity(0.35), lineWidth: 1)
+                            )
+                        case .upToDate(_, _, let checkedAt):
+                            Text(settings.tf("settings.update.upToDateDetail", TimeCalibrator.formatLocal(checkedAt)))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        case .failed(let message, _):
+                            HStack(spacing: 6) {
+                                Text(settings.tf("settings.update.failed", message))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Link(settings.t("settings.update.releaseNotesBtn"), destination: AppUpdateChecker.releasesPageURL)
+                                    .font(.caption)
+                            }
+                        default:
+                            EmptyView()
+                        }
+                    }
+                    .padding(.vertical, 2)
+
                     LabeledContent(settings.t("settings.homepage")) {
                         Link("https://www.qianyujinyuan.top/", destination: URL(string: "https://www.qianyujinyuan.top/")!)
+                    }
+                    LabeledContent(settings.t("settings.github")) {
+                        Link("https://github.com/qianyu0620/yuanftp", destination: AppUpdateChecker.githubRepoURL)
                     }
                     VStack(alignment: .leading, spacing: 4) {
                         Text(settings.t("settings.coffee"))
@@ -170,6 +277,9 @@ struct SettingsView: View {
         }
         .sheet(item: $activeGuideTab) { tab in
             UserGuideSheet(settings: settings, initialTab: tab)
+        }
+        .task {
+            await updateChecker.checkIfNeeded(currentVersion: currentAppVersion, force: false)
         }
     }
 }

@@ -1,7 +1,7 @@
 # YuanFTP 隐私政策 / Privacy Policy
 
 生效日期 / Effective Date: 2026-12-29  
-适用版本 / Applies to: YuanFTP 1.2.4 及后续官方版本  
+适用版本 / Applies to: YuanFTP 1.2.5 及后续官方版本  
 官方主页 / Official Homepage: https://www.qianyujinyuan.top/
 
 ---
@@ -14,7 +14,8 @@ YuanFTP 坚持「纯本地、零上报、零追踪」的隐私原则：
 2. **零遥测与零广告**：不包含任何第三方统计 SDK、行为分析、错误/崩溃自动上报、广告 SDK 或后台静默联网功能。
 3. **仅按你的指令联网**：
    - 仅在你主动点击连接、浏览或传输时，直接与你填写的 FTP / FTPS / SFTP / TFTP / S3 服务器建立点对点连接（不经过作者的服务器）。
-   - 应用内提供的个人主页（`https://www.qianyujinyuan.top/`）与爱发电链接（`https://ifdian.net/a/qianyujinyuan`）仅在你主动点击时通过系统默认浏览器打开，软件本身不会自动请求这些链接。
+   - 打开「设置」页或点击「检查更新」时，仅向 GitHub Releases（`https://api.github.com/repos/qianyu0620/yuanftp/releases/latest`）发起一次只读 `GET` 请求对比最新版本号（本地缓存 6 小时，零个人或设备数据上传），且**仅在设置页内提示**，不会在主界面弹窗打扰。
+   - 应用内提供的个人主页（`https://www.qianyujinyuan.top/`）、GitHub 仓库（`https://github.com/qianyu0620/yuanftp`）与爱发电链接（`https://ifdian.net/a/qianyujinyuan`）仅在你主动点击时通过系统默认浏览器打开，软件本身不会自动请求这些链接。
 
 ---
 
@@ -70,7 +71,7 @@ YuanFTP 坚持「纯本地、零上报、零追踪」的隐私原则：
 YuanFTP is designed with a **local-only, zero-telemetry** architecture:
 
 - **No Accounts, No Telemetry, No Ads**: No registration, no analytics, no crash reporting, and no background phone-home.
-- **Direct Connections Only**: Network traffic goes solely to the FTP / FTPS / SFTP / TFTP / S3 servers you explicitly configure. External links (`https://www.qianyujinyuan.top/`, `https://ifdian.net/a/qianyujinyuan`) open in your default browser only when clicked.
+- **Direct Connections Only**: Network traffic goes solely to the FTP / FTPS / SFTP / TFTP / S3 servers you explicitly configure. Opening Settings or clicking "Check for Updates" sends a read-only `GET` request to `https://api.github.com/repos/qianyu0620/yuanftp/releases/latest` (cached 6 hours, zero personal/device data uploaded) and surfaces update notices inside Settings only. External links (`https://www.qianyujinyuan.top/`, `https://github.com/qianyu0620/yuanftp`, `https://ifdian.net/a/qianyujinyuan`) open in your default browser only when clicked.
 - **Local-Only Storage**:
   - Bookmarks (no plaintext passwords): `~/Library/Application Support/YuanFTP/profiles.json`
   - Credentials (AES-256-GCM encrypted via Apple CryptoKit, `0600` permissions): `~/Library/Application Support/YuanFTP/credentials.enc` & `.vault.key`

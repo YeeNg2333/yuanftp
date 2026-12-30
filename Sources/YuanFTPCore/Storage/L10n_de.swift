@@ -471,6 +471,19 @@ extension L10n {
         "search.serverLimitMatchedAuto": "Maximale Server-Parallelität automatisch erkannt (%d Verbindungen).",
         "search.serverLimitSharedAuto": "Automatisch erkannt: Server erlaubt nur 1 Verbindung. Langsameres Indexieren liegt am Serverlimit.",
         "remote.bgIndexingWithWorkers": "Index %d%% · %dx",
-        "remote.bgIndexingLimited": "Index %d%% · Limit %dx"
+        "remote.bgIndexingLimited": "Index %d%% · Limit %dx",
+
+        // Settings-Only GitHub Update Checker
+        "settings.github": "GitHub-Repository",
+        "settings.update.checkBtn": "Nach Updates suchen",
+        "settings.update.checking": "Prüfe...",
+        "settings.update.upToDate": "Aktuell",
+        "settings.update.upToDateDetail": "Sie nutzen das neueste GitHub-Release (geprüft am %@).",
+        "settings.update.availableBadge": "Update v%@",
+        "settings.update.availableTitle": "Neue Version v%@ verfügbar",
+        "settings.update.availableSubtitle": "Die installierte Version v%@ ist älter als das neueste GitHub-Release (Hinweis nur in Einstellungen).",
+        "settings.update.downloadBtn": "DMG laden",
+        "settings.update.releaseNotesBtn": "Release ansehen",
+        "settings.update.failed": "Update-Prüfung fehlgeschlagen: %@"
     ]
 }

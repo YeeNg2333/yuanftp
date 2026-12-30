@@ -496,6 +496,19 @@ extension L10n {
         "search.serverLimitMatchedAuto": "已自动识别并匹配远端服务器最大并发上限（%d 路连接）",
         "search.serverLimitSharedAuto": "已自动识别：远端服务器仅允许单连接（1 路）；索引较慢源于远端服务器并发连接限制",
         "remote.bgIndexingWithWorkers": "后台索引 %d%% · %d路",
-        "remote.bgIndexingLimited": "后台索引 %d%% · 限%d路"
+        "remote.bgIndexingLimited": "后台索引 %d%% · 限%d路",
+
+        // Settings-Only GitHub Update Checker
+        "settings.github": "GitHub 仓库",
+        "settings.update.checkBtn": "检查更新",
+        "settings.update.checking": "正在检查...",
+        "settings.update.upToDate": "已是最新版",
+        "settings.update.upToDateDetail": "当前已是 GitHub Releases 最新版本（检查时间：%@）",
+        "settings.update.availableBadge": "发现新版本 v%@",
+        "settings.update.availableTitle": "检测到新版本 v%@，建议更新",
+        "settings.update.availableSubtitle": "当前版本为 v%@，已落后于 GitHub 最新正式发布（仅在设置页内提醒）。",
+        "settings.update.downloadBtn": "下载新版 DMG",
+        "settings.update.releaseNotesBtn": "查看 Release 详情",
+        "settings.update.failed": "检查更新失败：%@"
     ]
 }

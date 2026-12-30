@@ -471,6 +471,19 @@ extension L10n {
         "search.serverLimitMatchedAuto": "Máximo de conexiones simultáneas del servidor detectado (%d conexiones).",
         "search.serverLimitSharedAuto": "Detección automática: el servidor solo permite 1 conexión. La lentitud se debe al servidor.",
         "remote.bgIndexingWithWorkers": "Indexando %d%% · %dx",
-        "remote.bgIndexingLimited": "Indexando %d%% · lím %dx"
+        "remote.bgIndexingLimited": "Indexando %d%% · lím %dx",
+
+        // Settings-Only GitHub Update Checker
+        "settings.github": "Repositorio GitHub",
+        "settings.update.checkBtn": "Buscar actualizaciones",
+        "settings.update.checking": "Comprobando...",
+        "settings.update.upToDate": "Actualizado",
+        "settings.update.upToDateDetail": "Tienes la última versión de GitHub Releases (revisado: %@).",
+        "settings.update.availableBadge": "Nueva v%@",
+        "settings.update.availableTitle": "Nueva versión v%@ disponible",
+        "settings.update.availableSubtitle": "La versión actual v%@ está desactualizada respecto a GitHub Releases (solo se avisa en Ajustes).",
+        "settings.update.downloadBtn": "Descargar DMG",
+        "settings.update.releaseNotesBtn": "Ver release",
+        "settings.update.failed": "Error al comprobar: %@"
     ]
 }

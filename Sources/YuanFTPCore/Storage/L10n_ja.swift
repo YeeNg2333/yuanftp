@@ -471,6 +471,19 @@ extension L10n {
         "search.serverLimitMatchedAuto": "サーバーの最大同時接続上限（%d 本）を自動検出・適用しました。",
         "search.serverLimitSharedAuto": "自動検出：サーバーは単一接続のみ許可しています。低速の原因はサーバー側の制限によるものです。",
         "remote.bgIndexingWithWorkers": "索引 %d%% · %d本",
-        "remote.bgIndexingLimited": "索引 %d%% · 上限%d"
+        "remote.bgIndexingLimited": "索引 %d%% · 上限%d",
+
+        // Settings-Only GitHub Update Checker
+        "settings.github": "GitHub リポジトリ",
+        "settings.update.checkBtn": "アップデートを確認",
+        "settings.update.checking": "確認中...",
+        "settings.update.upToDate": "最新です",
+        "settings.update.upToDateDetail": "GitHub Releases の最新バージョンです（確認日時：%@）",
+        "settings.update.availableBadge": "新版 v%@",
+        "settings.update.availableTitle": "新しいバージョン v%@ が利用可能です",
+        "settings.update.availableSubtitle": "現在の v%@ は GitHub の最新リリースより古いです（設定画面内のみで通知）。",
+        "settings.update.downloadBtn": "新版 DMG をダウンロード",
+        "settings.update.releaseNotesBtn": "リリース詳細を見る",
+        "settings.update.failed": "更新確認に失敗しました：%@"
     ]
 }

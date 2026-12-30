@@ -471,6 +471,19 @@ extension L10n {
         "search.serverLimitMatchedAuto": "Auto-detected remote server concurrency ceiling (%d connections).",
         "search.serverLimitSharedAuto": "Auto-detected: remote server allows only 1 connection. Slower indexing is caused by remote server limits.",
         "remote.bgIndexingWithWorkers": "Indexing %d%% · %dx",
-        "remote.bgIndexingLimited": "Indexing %d%% · cap %dx"
+        "remote.bgIndexingLimited": "Indexing %d%% · cap %dx",
+
+        // Settings-Only GitHub Update Checker
+        "settings.github": "GitHub Repo",
+        "settings.update.checkBtn": "Check for Updates",
+        "settings.update.checking": "Checking...",
+        "settings.update.upToDate": "Up to date",
+        "settings.update.upToDateDetail": "You are on the latest GitHub Release (checked %@).",
+        "settings.update.availableBadge": "Update v%@",
+        "settings.update.availableTitle": "New version v%@ is available",
+        "settings.update.availableSubtitle": "Current version v%@ is behind the latest GitHub Release (shown in Settings only).",
+        "settings.update.downloadBtn": "Download DMG",
+        "settings.update.releaseNotesBtn": "View Release",
+        "settings.update.failed": "Update check failed: %@"
     ]
 }
