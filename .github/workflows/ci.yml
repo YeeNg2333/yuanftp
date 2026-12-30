@@ -16,7 +16,7 @@ concurrency:
 jobs:
   build-test-package:
     name: Build, Test & Package (arm64)
-    runs-on: macos-latest
+    runs-on: macos-14
     timeout-minutes: 20
 
     steps:
