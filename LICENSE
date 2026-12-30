@@ -1,0 +1,109 @@
+YuanFTP 软件许可协议 — MITNC-1.0（禁止二开与商用附加限制版）
+MIT Non-Commercial License 1.0 (MITNC-1.0) — No-Derivatives & Non-Commercial Edition
+================================================================
+
+版权所有 © 2026 qianyujinyuan (https://www.qianyujinyuan.top/)。保留所有权利。
+Copyright © 2026 qianyujinyuan (https://www.qianyujinyuan.top/). All Rights Reserved.
+
+生效日期 / Effective Date: 2026-12-30
+适用版本 / Version: YuanFTP 1.2.4 及后续官方发布版本
+
+----------------------------------------------------------------
+一、协议基础与附加限制（MITNC-1.0 with Additional Restrictions）
+----------------------------------------------------------------
+本软件采用 MITNC-1.0（MIT Non-Commercial License 1.0）协议授权，并附加版权所有人
+明确声明的「禁止二次开发（No Derivative Works / No Modification）」与
+「禁止商用（No Commercial Use）」强制限制条款。
+
+如通用 MITNC-1.0 条款与本协议中的禁止二开、禁止商用或禁止篡改条款存在任何冲突，
+一律以本附加限制条款为准。
+
+----------------------------------------------------------------
+二、允许的非商业使用范围（Permitted Non-Commercial Use）
+----------------------------------------------------------------
+在所有副本或重要组成部分中完整保留上述版权声明、MITNC-1.0 协议标识及本许可声明的
+前提下，作者免费授予个人用户一项非独占、不可转让、可撤销的有限许可：
+1. 仅允许出于纯粹非商业目的（Non-Commercial Purposes Only）下载、安装并运行未经
+   修改的 YuanFTP 官方应用程序。
+2. 仅允许将本软件用于合法、日常的文件传输业务（FTP / FTPS / SFTP / TFTP / S3）。
+
+----------------------------------------------------------------
+三、严格禁止的行为（禁止二开 · 禁止商用）
+----------------------------------------------------------------
+在未取得版权所有人 qianyujinyuan 事前书面明确授权的情况下，严禁任何个人、团队、
+组织或机构实施以下行为：
+1. 禁止二次开发与修改（No Derivative Works / No Modification）：
+   不得对本软件、代码、二进制程序、界面或资源进行修改、改编、合并、派生、翻译、
+   反编译、反汇编、逆向工程、套壳包装，或基于本软件开发任何衍生作品、二次开发
+   版本、分支版本或魔改版。
+2. 禁止商用与盈利变现（No Commercial Use / No Monetization）：
+   不得将本软件用于任何商业目的、企业商业运营、商业生产环境或有偿技术服务；
+   不得出售、出租、出借、转授权、收费分发本软件，不得将其捆绑进商业产品、付费
+   课程、付费工具包或有偿服务中，亦不得借本软件进行广告变现或获取任何直接或间
+   接的商业利益。
+3. 禁止去标识与篡改分发（No Tampering / No Repackaging）：
+   不得删除、隐藏、替换或篡改版权声明、MITNC-1.0 协议文本、品牌名称（YuanFTP）、
+   官方主页（https://www.qianyujinyuan.top/）、赞助链接或隐私政策；如需向他人
+   推荐或分享，请直接提供作者官方主页链接。
+
+----------------------------------------------------------------
+四、自愿赞助说明（Voluntary Sponsorship）
+----------------------------------------------------------------
+通过爱发电（https://ifdian.net/a/qianyujinyuan）向作者请喝咖啡属于完全自愿的
+赞赏行为，不构成商业授权，不赋予任何二次开发、修改、商用或再分发权利。
+
+----------------------------------------------------------------
+五、MITNC-1.0 免责声明（AS IS Disclaimer）
+----------------------------------------------------------------
+本软件按“现状”（AS IS）提供，不附带任何明示或默示的担保，包括但不限于适销性、
+特定用途适用性及不侵权担保。在适用法律允许的最大范围内，作者及版权所有人不对因
+使用或无法使用本软件（包括网络中断、远端服务器异常、误操作删除或文件传输错误）
+而引起的任何索赔、损害或其他责任（无论合同、侵权或其他形式）承担责任。
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+----------------------------------------------------------------
+六、第三方开源组件（Third-Party Open Source Components）
+----------------------------------------------------------------
+本软件应用包内嵌的第三方动态链接库（OpenSSL 3、libssh2）仍分别受其各自原始开源
+许可证约束（详见 THIRD_PARTY_NOTICES.md）。上述第三方许可证仅适用于对应的第三方
+库本身，不改变 YuanFTP 主程序的 MITNC-1.0（禁止二开与商用）授权属性。
+
+----------------------------------------------------------------
+七、English Summary (MITNC-1.0 — No Derivatives & Non-Commercial)
+----------------------------------------------------------------
+YuanFTP is licensed under MITNC-1.0 (MIT Non-Commercial License 1.0) with
+explicit additional No-Derivative-Works and No-Commercial-Use restrictions.
+In the event of any conflict with generic MITNC-1.0 terms, these restrictions
+prevail.
+
+Permission is granted solely to download, install, and run the unmodified
+official YuanFTP release free of charge for lawful, strictly non-commercial
+file transfer use, provided that the copyright notice and this license remain
+intact.
+
+Without prior written authorization from qianyujinyuan, you are STRICTLY
+PROHIBITED from:
+  1. Modifying, adapting, merging, decompiling, disassembling, reverse
+     engineering, repackaging, or creating derivative works (no second
+     development).
+  2. Using YuanFTP for any commercial purpose, commercial operations, paid
+     services, selling, renting, leasing, sublicensing, bundling into
+     commercial offerings, running ads, or generating any direct or indirect
+     commercial benefit.
+  3. Removing or altering copyright notices, MITNC-1.0 terms, branding
+     ("YuanFTP"), official links, or privacy policy. Share only via
+     https://www.qianyujinyuan.top/ .
+
+Voluntary tips at https://ifdian.net/a/qianyujinyuan confer no modification
+or commercial rights. Bundled libraries (OpenSSL 3 under Apache-2.0 and
+libssh2 under BSD-3-Clause) remain governed by their own licenses; see
+THIRD_PARTY_NOTICES.md.
+
+联系方式 / Contact: https://www.qianyujinyuan.top/

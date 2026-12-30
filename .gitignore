@@ -1,0 +1,32 @@
+# macOS
+.DS_Store
+._*
+.AppleDouble
+.LSOverride
+*.swp
+
+# Swift Package Manager & Build Artifacts
+.build/
+.swiftpm/
+build/
+dist/
+*.xcodeproj
+*.xcworkspace
+DerivedData/
+
+# Logs & Temporary Files
+*.log
+*.tmp
+*.dmg
+*.sha256
+
+# Local Secrets / User Data (safety guard)
+.vault.key
+credentials.enc
+profiles.json
+snapshots.json
+subscriptions.json
+transfers_history.json
+logs_history.json
+local_folder_sizes.json
+search_index/

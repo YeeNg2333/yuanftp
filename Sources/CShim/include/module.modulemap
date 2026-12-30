@@ -1,0 +1,8 @@
+module CShim [system] {
+    header "cshim.h"
+    link "ssh2"
+    link "ssl"
+    link "crypto"
+    link "z"
+    export *
+}
