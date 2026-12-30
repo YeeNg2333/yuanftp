@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-test-package:
+    name: Build, Test & Package (arm64)
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Homebrew dependencies
+        run: brew install libssh2 openssl@3
+
+      - name: Run tests
+        run: swift test
+
+      - name: Package and verify DMG
+        run: ./scripts/package_dmg.sh
+
+      - name: Upload DMG artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: YuanFTP-arm64-dmg
+          path: |
+            dist/YuanFTP-*-arm64.dmg
+            dist/YuanFTP-*-arm64.dmg.sha256
+          if-no-files-found: error
+          retention-days: 7

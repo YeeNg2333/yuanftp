@@ -1,0 +1,57 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version number to build and release (without leading v, e.g. 1.2.6)'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & Release (arm64)
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.version }}" ]; then
+            RAW_VERSION="${{ inputs.version }}"
+          else
+            RAW_VERSION="${GITHUB_REF_NAME}"
+          fi
+          APP_VERSION="${RAW_VERSION#v}"
+          if [ -z "$APP_VERSION" ] || [ "$APP_VERSION" = "main" ]; then
+            echo "ERROR: Could not resolve a release version from '$RAW_VERSION'." >&2
+            exit 1
+          fi
+          echo "APP_VERSION=${APP_VERSION}" >> "$GITHUB_ENV"
+
+      - name: Install Homebrew dependencies
+        run: brew install libssh2 openssl@3
+
+      - name: Run tests
+        run: swift test
+
+      - name: Package and verify DMG
+        run: APP_VERSION="$APP_VERSION" ./scripts/package_dmg.sh
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.version != '')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.APP_VERSION }}
+          generate_release_notes: true
+          files: |
+            dist/YuanFTP-${{ env.APP_VERSION }}-arm64.dmg
+            dist/YuanFTP-${{ env.APP_VERSION }}-arm64.dmg.sha256
