@@ -58,6 +58,7 @@ public final class AppSettings: ObservableObject, @unchecked Sendable {
         static let autoScanSubfoldersOnConnect = "autoScanSubfoldersOnConnect"
         static let autoCheckSubscriptionsOnConnect = "autoCheckSubscriptionsOnConnect"
         static let autoBuildSearchIndexOnConnect = "autoBuildSearchIndexOnConnect"
+        static let autoBuildLocalSearchIndex = "autoBuildLocalSearchIndex"
         static let remoteIndexConcurrencyMode = "remoteIndexConcurrencyMode"
         static let remoteIndexManualConcurrency = "remoteIndexManualConcurrency"
         static let subfolderScanDepth = "subfolderScanDepth"
@@ -113,6 +114,11 @@ public final class AppSettings: ObservableObject, @unchecked Sendable {
     /// Automatically builds or resumes the global search index in the background after connecting.
     @Published public var autoBuildSearchIndexOnConnect: Bool {
         didSet { defaults.set(autoBuildSearchIndexOnConnect, forKey: Keys.autoBuildSearchIndexOnConnect) }
+    }
+
+    /// Automatically builds and caches the whole-Mac local file search index in the background using low-priority I/O.
+    @Published public var autoBuildLocalSearchIndex: Bool {
+        didSet { defaults.set(autoBuildLocalSearchIndex, forKey: Keys.autoBuildLocalSearchIndex) }
     }
 
     /// Mutually exclusive remote indexing speed mode: auto-maximize vs manual connection count.
@@ -281,6 +287,7 @@ public final class AppSettings: ObservableObject, @unchecked Sendable {
             self.autoCheckSubscriptionsOnConnect = defaults.bool(forKey: Keys.autoCheckSubscriptionsOnConnect)
         }
         self.autoBuildSearchIndexOnConnect = defaults.bool(forKey: Keys.autoBuildSearchIndexOnConnect)
+        self.autoBuildLocalSearchIndex = defaults.bool(forKey: Keys.autoBuildLocalSearchIndex)
         if let modeRaw = defaults.string(forKey: Keys.remoteIndexConcurrencyMode),
            let parsedMode = RemoteIndexConcurrencyMode(rawValue: modeRaw) {
             self.remoteIndexConcurrencyMode = parsedMode

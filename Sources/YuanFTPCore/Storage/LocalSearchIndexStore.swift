@@ -1,6 +1,7 @@
 import Foundation
 import CoreServices
 import Darwin
+import CShim
 
 public struct CompactLocalIndexEntry: Sendable, Hashable {
     public let path: String
@@ -91,7 +92,7 @@ public final class LocalFileSystemMonitor: @unchecked Sendable {
     public func start(extraRoots: [String] = []) {
         stop()
         let fm = FileManager.default
-        var roots: [String] = ["/Users", "/Applications", "/Volumes", "/private/tmp"]
+        var roots: [String] = [NSHomeDirectory(), "/Applications", "/Volumes"]
         roots.append(contentsOf: extraRoots)
         var uniqueRoots: [String] = []
         var seen = Set<String>()
@@ -130,7 +131,7 @@ public final class LocalFileSystemMonitor: @unchecked Sendable {
             &ctx,
             uniqueRoots as CFArray,
             FSEventStreamEventId(kFSEventStreamEventIdSinceNow),
-            0.3,
+            0.35,
             flags
         ) else { return }
 
@@ -165,7 +166,6 @@ public final class LocalFileSystemMonitor: @unchecked Sendable {
         for p in paths {
             pendingPaths.insert(p)
         }
-        // Cap extreme bursts so memory stays bounded.
         if pendingPaths.count > 4000 {
             let batch = Array(pendingPaths)
             pendingPaths.removeAll(keepingCapacity: true)
@@ -189,90 +189,282 @@ public final class LocalFileSystemMonitor: @unchecked Sendable {
         }
         debounceWorkItem = item
         lock.unlock()
-        queue.asyncAfter(deadline: .now() + 0.18, execute: item)
+        queue.asyncAfter(deadline: .now() + 0.25, execute: item)
     }
 }
 
-/// Whole-Mac local search store combining instant binary-persisted indexing (`local_index_v2.bin`),
-/// multi-core parallel POSIX `fts_open` crawling, real-time `FSEvents` incremental updates,
-/// lazy Pinyin matching, and optional macOS Spotlight (`MDQuery`) fallback.
+/// Immutable, zero-copy `YFL4` snapshot backed either by `mmap(PROT_READ, MAP_PRIVATE)`
+/// or by a heap-owned `YFL4RawBuffer` produced by the C `getattrlistbulk` crawler.
+private final class YFL4Snapshot: @unchecked Sendable {
+    private enum Backing {
+        case mmap(ptr: UnsafeMutableRawPointer, length: Int)
+        case cBuffer(YFL4RawBuffer)
+    }
+
+    private let backing: Backing
+    let header: YFL4Header
+    let rawPointer: UnsafePointer<UInt8>
+    let byteLength: Int
+
+    private let dirMapLock = NSLock()
+    private var cachedDirEntryIndices: [String: [UInt32]]?
+
+    private init(backing: Backing, header: YFL4Header, ptr: UnsafePointer<UInt8>, len: Int) {
+        self.backing = backing
+        self.header = header
+        self.rawPointer = ptr
+        self.byteLength = len
+    }
+
+    deinit {
+        switch backing {
+        case .mmap(let ptr, let length):
+            munmap(ptr, length)
+        case .cBuffer(var buf):
+            yuan_yfl4_free_buffer(&buf)
+        }
+    }
+
+    static func openMmap(url: URL) -> YFL4Snapshot? {
+        let fd = Darwin.open(url.path, O_RDONLY | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        var st = stat()
+        guard fstat(fd, &st) == 0, st.st_size >= Int64(MemoryLayout<YFL4Header>.stride) else {
+            Darwin.close(fd)
+            return nil
+        }
+        let len = Int(st.st_size)
+        guard let mapped = mmap(nil, len, PROT_READ, MAP_PRIVATE, fd, 0), mapped != MAP_FAILED else {
+            Darwin.close(fd)
+            return nil
+        }
+        Darwin.close(fd)
+
+        let bytePtr = mapped.assumingMemoryBound(to: UInt8.self)
+        var hdr = YFL4Header()
+        guard yuan_yfl4_validate_blob(bytePtr, len, &hdr) == 0 else {
+            munmap(mapped, len)
+            return nil
+        }
+        return YFL4Snapshot(backing: .mmap(ptr: mapped, length: len), header: hdr, ptr: bytePtr, len: len)
+    }
+
+    static func adopt(buffer: YFL4RawBuffer) -> YFL4Snapshot? {
+        guard let data = buffer.data, buffer.size >= MemoryLayout<YFL4Header>.stride else {
+            var mutable = buffer
+            yuan_yfl4_free_buffer(&mutable)
+            return nil
+        }
+        var hdr = YFL4Header()
+        guard yuan_yfl4_validate_blob(data, buffer.size, &hdr) == 0 else {
+            var mutable = buffer
+            yuan_yfl4_free_buffer(&mutable)
+            return nil
+        }
+        return YFL4Snapshot(backing: .cBuffer(buffer), header: hdr, ptr: UnsafePointer(data), len: buffer.size)
+    }
+
+    var dirCount: Int { Int(header.dirCount) }
+    var entryCount: Int { Int(header.entryCount) }
+    var showHidden: Bool { (header.flags & UInt32(YFL4_HDR_FLAG_SHOW_HIDDEN)) != 0 }
+    var isCompleted: Bool { (header.flags & UInt32(YFL4_HDR_FLAG_COMPLETED)) != 0 }
+    var lastUpdatedAt: TimeInterval { header.lastUpdatedAt }
+
+    @inline(__always)
+    func dirPath(at idx: UInt32) -> String {
+        guard idx < header.dirCount else { return "" }
+        let dirOffs = rawPointer.advanced(by: Int(header.dirOffsetsOff)).withMemoryRebound(to: UInt64.self, capacity: dirCount + 1) { $0 }
+        let o0 = Int(dirOffs[Int(idx)])
+        let o1 = Int(dirOffs[Int(idx) + 1])
+        let len = o1 - o0
+        guard len > 0 else { return "" }
+        let buf = UnsafeBufferPointer(start: rawPointer.advanced(by: Int(header.dirArenaOff) + o0), count: len)
+        return String(decoding: buf, as: UTF8.self)
+    }
+
+    @inline(__always)
+    func entry(at idx: UInt32) -> YFL4Entry {
+        let entriesPtr = rawPointer.advanced(by: Int(header.entriesOff)).withMemoryRebound(to: YFL4Entry.self, capacity: entryCount) { $0 }
+        return entriesPtr[Int(idx)]
+    }
+
+    @inline(__always)
+    func entryName(for e: YFL4Entry) -> String {
+        let buf = UnsafeBufferPointer(start: rawPointer.advanced(by: Int(header.nameArenaOff) + Int(e.nameOff)), count: Int(e.nameLen))
+        return String(decoding: buf, as: UTF8.self)
+    }
+
+    func entryIndices(inDir dirPath: String) -> [UInt32] {
+        dirMapLock.lock()
+        if let existing = cachedDirEntryIndices {
+            let list = existing[dirPath] ?? []
+            dirMapLock.unlock()
+            return list
+        }
+        var map: [String: [UInt32]] = [:]
+        map.reserveCapacity(min(dirCount, 128_000))
+        var dirStrings: [String] = []
+        dirStrings.reserveCapacity(dirCount)
+        for d in 0..<dirCount {
+            dirStrings.append(self.dirPath(at: UInt32(d)))
+        }
+        let entriesPtr = rawPointer.advanced(by: Int(header.entriesOff)).withMemoryRebound(to: YFL4Entry.self, capacity: entryCount) { $0 }
+        for i in 0..<entryCount {
+            let pIdx = Int(entriesPtr[i].parentIdx)
+            if pIdx >= 0 && pIdx < dirStrings.count {
+                map[dirStrings[pIdx], default: []].append(UInt32(i))
+            }
+        }
+        cachedDirEntryIndices = map
+        let list = map[dirPath] ?? []
+        dirMapLock.unlock()
+        return list
+    }
+
+    func directEntries(inDir dirPath: String) -> [String: (isDirectory: Bool, isHidden: Bool)] {
+        let indices = entryIndices(inDir: dirPath)
+        guard !indices.isEmpty else { return [:] }
+        var result: [String: (isDirectory: Bool, isHidden: Bool)] = [:]
+        result.reserveCapacity(indices.count)
+        for idx in indices {
+            let e = entry(at: idx)
+            let name = entryName(for: e)
+            result[name] = (
+                isDirectory: (e.flags & UInt8(YFL4_FLAG_IS_DIR)) != 0,
+                isHidden: (e.flags & UInt8(YFL4_FLAG_IS_HIDDEN)) != 0
+            )
+        }
+        return result
+    }
+
+    func contains(parentDir: String, name: String) -> Bool {
+        let indices = entryIndices(inDir: parentDir)
+        guard !indices.isEmpty else { return false }
+        let needle = Array(name.utf8)
+        let nLen = needle.count
+        for idx in indices {
+            let e = entry(at: idx)
+            if Int(e.nameLen) != nLen { continue }
+            let start = rawPointer.advanced(by: Int(header.nameArenaOff) + Int(e.nameOff))
+            if needle.withUnsafeBytes({ memcmp(start, $0.baseAddress, nLen) == 0 }) {
+                return true
+            }
+        }
+        return false
+    }
+
+    func hasSubdirPrefix(_ prefix: String) -> Bool {
+        let pfx = prefix + "/"
+        for d in 0..<dirCount {
+            let dp = dirPath(at: UInt32(d))
+            if dp == prefix || dp.hasPrefix(pfx) { return true }
+        }
+        return false
+    }
+}
+
+/// Ultra-fast whole-Mac local file index backed by:
+/// 1. Native C parallel `getattrlistbulk(2)` crawler (`QOS_CLASS_UTILITY` + `IOPOL_THROTTLE`).
+/// 2. Zero-copy `mmap` binary cache (`YFL4`, `local_index_v4.bin`).
+/// 3. O(1) in-memory delta overlay for stutter-free real-time `FSEvents`/`kqueue` updates.
+/// 4. Contiguous ASCII-folded C search scanner + lazy CoreFoundation Pinyin fallback.
 public final class LocalSearchIndexStore: @unchecked Sendable {
+    public static let didChangeNotification = Notification.Name("YuanFTPLocalIndexDidChange")
+
     public static let shared: LocalSearchIndexStore = {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
         let dir = appSupport
             .appendingPathComponent("YuanFTP", isDirectory: true)
             .appendingPathComponent("search_index", isDirectory: true)
-        // Remove duplicated v2 cache from earlier build so a clean deduped YFL3 index is created.
+        // Clean up legacy v2/v3 caches so only compact mmap YFL4 remains on disk.
         try? FileManager.default.removeItem(at: dir.appendingPathComponent("local_index_v2.bin"))
-        return LocalSearchIndexStore(storageURL: dir.appendingPathComponent("local_index_v3.bin"))
+        try? FileManager.default.removeItem(at: dir.appendingPathComponent("local_index_v3.bin"))
+        return LocalSearchIndexStore(storageURL: dir.appendingPathComponent("local_index_v4.bin"))
     }()
 
-    private struct CompactLocalEntry: Sendable {
-        let parentIndex: Int32
-        let name: String
-        let flags: UInt8 // bit 0 = isDirectory, bit 1 = hasNonASCII
+    private struct DeltaEntry: Equatable, Sendable {
+        var isDirectory: Bool
+        var isHidden: Bool
     }
 
-    private struct IndexState: Sendable {
-        var dirPaths: [String] = []
-        var dirPinyin: [(full: String, initials: String)?] = []
-        var dirIndexByPath: [String: Int32] = [:]
-        var entries: [CompactLocalEntry] = []
-        var completedSubtrees: Set<String> = []
-        var completedRoots: Set<String> = []
-        var isCompleted: Bool = false
-        var lastShowHidden: Bool = false
-        var hasPartialIndex: Bool = false
-        var updatedAt: TimeInterval = 0
+    private struct DeltaOverlay: Sendable {
+        var addedByDir: [String: [String: DeltaEntry]] = [:]
+        var removedPaths: Set<String> = []
+        var removedDirPrefixes: Set<String> = []
+        var replacedDirs: Set<String> = []
+        var netCountDelta: Int = 0
+
+        var isEmpty: Bool {
+            addedByDir.isEmpty && removedPaths.isEmpty && removedDirPrefixes.isEmpty && replacedDirs.isEmpty
+        }
+
+        func isRemoved(fullPath: String, parentPath: String) -> Bool {
+            if replacedDirs.contains(parentPath) { return true }
+            if removedPaths.contains(fullPath) { return true }
+            if !removedDirPrefixes.isEmpty {
+                for pfx in removedDirPrefixes {
+                    if fullPath == pfx || fullPath.hasPrefix(pfx + "/") {
+                        return true
+                    }
+                }
+            }
+            return false
+        }
     }
 
-    private static let flagIsDirectory: UInt8 = 0x01
-    private static let flagHasNonASCII: UInt8 = 0x02
-    private static let binaryMagic: [UInt8] = Array("YFL3\0\0\0\0".utf8)
-    private static let binaryVersion: UInt32 = 3
+    private static let globalSkipDirNames: Set<String> = [
+        ".git", ".hg", ".svn", "node_modules", ".Trash",
+        ".Spotlight-V100", ".fseventsd", ".DocumentRevisions-V100",
+        "DerivedData", ".gradle", ".cargo", ".npm", ".cache",
+        "__pycache__", ".venv", "Pods"
+    ]
+
+    private static let prunedAbsolutePrefixes: [String] = [
+        "/System",
+        "/dev",
+        "/net",
+        "/home",
+        "/cores",
+        "/private/var/vm",
+        "/private/var/folders",
+        "/private/var/db",
+        "/private/var/run",
+        "/private/var/tmp",
+        "/private/tmp",
+        "/.Spotlight-V100",
+        "/.fseventsd",
+        "/.Trashes",
+        "/.DocumentRevisions-V100",
+        "/.vol",
+        "/Library/Caches",
+        "/Library/Updates",
+        "/Library/Logs",
+        "/Library/Developer/CoreSimulator",
+        "/usr/share",
+        "/usr/lib",
+        "/usr/libexec"
+    ]
+
+    private static let bundleExtensionsToStopAt: Set<String> = [
+        "app", "framework", "bundle", "kext", "plugin", "xpc", "appex",
+        "xcarchive", "xcodeproj", "xcworkspace", "photoslibrary",
+        "musiclibrary", "tvlibrary", "vmwarevm", "parallels",
+        "fcpbundle", "playground", "rtfd"
+    ]
 
     private let storageURL: URL?
     private let lock = NSLock()
     private let ioQueue = DispatchQueue(label: "com.yuanftp.localindex.io", qos: .utility)
-    private var state = IndexState()
-    private var hasLoadedFromDisk = false
+
+    private var baseSnapshot: YFL4Snapshot?
+    private var delta = DeltaOverlay()
+    private var completedRoots: Set<String> = []
+    private var isCompletedFlag: Bool = false
+    private var lastShowHiddenFlag: Bool = false
+    private var updatedAtValue: TimeInterval = 0
+    private var isDirty: Bool = false
+    private var hasLoadedFromDisk: Bool = false
     private var pendingSaveWorkItem: DispatchWorkItem?
-
-    private static let globalSkipDirNames: Set<String> = [
-        ".git", ".Trash", "node_modules", "DerivedData", ".build", "Pods",
-        ".Spotlight-V100", ".fseventsd", "__pycache__", ".venv", ".npm", ".cargo", ".gradle"
-    ]
-
-    private static let librarySkipDirNames: Set<String> = [
-        "Caches", "Containers", "Group Containers", "CoreSimulator", "Biome",
-        "Photos", "Mail", "Messages", "Safari", "Calendars", "Contacts",
-        "HomeKit", "Accounts", "IdentityServices", "Metadata", "Suggestions",
-        "Trial", "Assistant", "Updates", "pnpm", ".pnpm-store", "yarn", "pip"
-    ]
-
-    private static let prunedAbsolutePrefixes: [String] = [
-        "/System/Library",
-        "/System/Volumes",
-        "/System/Cryptexes",
-        "/System/DriverKit",
-        "/private/var/db",
-        "/private/var/folders",
-        "/private/var/vm",
-        "/Library/Updates",
-        "/Library/Developer/CoreSimulator",
-        "/usr/share"
-    ]
-
-    private static let bundleExtensionsToStopAt: Set<String> = [
-        "app", "framework", "xcarchive", "photoslibrary", "photolibrary",
-        "musiclibrary", "tvlibrary", "playground", "kext", "bundle", "pkg", "mpkg"
-    ]
-
-    private static let reservedTopLevelNames: Set<String> = [
-        "System", "Library", "private", "usr", "bin", "sbin",
-        "dev", "cores", "home", "etc", "tmp", "var",
-        "Users", "Applications", "Volumes", "opt"
-    ]
 
     public init(storageURL: URL? = nil) {
         self.storageURL = storageURL
@@ -281,97 +473,141 @@ public final class LocalSearchIndexStore: @unchecked Sendable {
     public var isCompleted: Bool {
         lock.lock()
         defer { lock.unlock() }
-        return state.isCompleted
+        return isCompletedFlag
     }
 
     public var hasPartialIndex: Bool {
         lock.lock()
         defer { lock.unlock() }
-        return state.hasPartialIndex
+        return effectiveEntryCountLocked() > 0 || !completedRoots.isEmpty
     }
 
     public var entryCount: Int {
         lock.lock()
         defer { lock.unlock() }
-        return state.entries.count
+        return effectiveEntryCountLocked()
     }
 
     public var lastUpdatedAt: Date? {
         lock.lock()
         defer { lock.unlock() }
-        return state.updatedAt > 0 ? Date(timeIntervalSince1970: state.updatedAt) : nil
+        return updatedAtValue > 0 ? Date(timeIntervalSince1970: updatedAtValue) : nil
+    }
+
+    public var cacheFileSizeBytes: Int64 {
+        guard let url = storageURL else { return 0 }
+        var st = stat()
+        guard stat(url.path, &st) == 0 else { return 0 }
+        return Int64(st.st_size)
     }
 
     public func matchesShowHidden(_ showHidden: Bool) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        return state.lastShowHidden == showHidden
+        return lastShowHiddenFlag == showHidden
     }
 
-    public func clear() {
+    private func effectiveEntryCountLocked() -> Int {
+        let base = baseSnapshot?.entryCount ?? 0
+        return max(0, base + delta.netCountDelta)
+    }
+
+    private func postDidChange() {
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+        }
+    }
+
+    public func clear(removeDiskCache: Bool = false) {
         lock.lock()
-        state = IndexState()
+        baseSnapshot = nil
+        delta = DeltaOverlay()
+        completedRoots.removeAll()
+        isCompletedFlag = false
+        updatedAtValue = 0
+        isDirty = false
         pendingSaveWorkItem?.cancel()
         pendingSaveWorkItem = nil
         let url = storageURL
         lock.unlock()
-        if let url {
-            ioQueue.async {
+
+        if removeDiskCache, let url {
+            ioQueue.sync {
                 try? FileManager.default.removeItem(at: url)
+                let dir = url.deletingLastPathComponent()
+                try? FileManager.default.removeItem(at: dir.appendingPathComponent("local_index_v3.bin"))
+                try? FileManager.default.removeItem(at: dir.appendingPathComponent("local_index_v2.bin"))
             }
         }
+        postDidChange()
     }
 
-    // MARK: - Binary Persistence (`local_index_v2.bin`)
+    // MARK: - Zero-Copy `mmap` Persistence (`YFL4`)
 
-    /// Loads the persisted compact binary index from disk (if configured).
-    /// Returns `true` if a non-empty snapshot was loaded.
     @discardableResult
     public func loadFromDiskIfNeeded(force: Bool = false) -> Bool {
         guard let url = storageURL else { return false }
         lock.lock()
         if hasLoadedFromDisk && !force {
-            let ok = !state.entries.isEmpty
+            let ok = effectiveEntryCountLocked() > 0
             lock.unlock()
             return ok
         }
         hasLoadedFromDisk = true
         lock.unlock()
 
-        guard let data = try? Data(contentsOf: url, options: [.mappedIfSafe]) else { return false }
-        guard let loaded = Self.decodeBinary(data) else { return false }
+        guard let snap = YFL4Snapshot.openMmap(url: url) else { return false }
         lock.lock()
-        if state.entries.isEmpty || force {
-            state = loaded
+        if baseSnapshot == nil || force {
+            baseSnapshot = snap
+            delta = DeltaOverlay()
+            isCompletedFlag = snap.isCompleted
+            lastShowHiddenFlag = snap.showHidden
+            updatedAtValue = snap.lastUpdatedAt
+            isDirty = false
         }
-        let ok = !state.entries.isEmpty
+        let ok = effectiveEntryCountLocked() > 0
         lock.unlock()
+        if ok {
+            postDidChange()
+        }
         return ok
     }
 
     public func saveToDiskNow() {
         guard let url = storageURL else { return }
         lock.lock()
-        let snapshot = state
         pendingSaveWorkItem?.cancel()
         pendingSaveWorkItem = nil
         lock.unlock()
         ioQueue.sync {
-            Self.writeBinary(snapshot, to: url)
+            self.persistCompactedLockedIO(to: url, forceWrite: true)
         }
     }
 
-    public func saveToDiskAsync(debouncedSeconds: TimeInterval = 0.0) {
+    public func flushIfDirty() {
+        guard let url = storageURL else { return }
+        lock.lock()
+        let needWrite = isDirty || !delta.isEmpty
+        pendingSaveWorkItem?.cancel()
+        pendingSaveWorkItem = nil
+        lock.unlock()
+        guard needWrite || !FileManager.default.fileExists(atPath: url.path) else { return }
+        ioQueue.sync {
+            self.persistCompactedLockedIO(to: url, forceWrite: false)
+        }
+    }
+
+    public func saveToDiskAsync(debouncedSeconds: TimeInterval = 20.0) {
         guard let url = storageURL else { return }
         lock.lock()
         pendingSaveWorkItem?.cancel()
         let item = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.lock.lock()
-            let snapshot = self.state
             self.pendingSaveWorkItem = nil
             self.lock.unlock()
-            Self.writeBinary(snapshot, to: url)
+            self.persistCompactedLockedIO(to: url, forceWrite: false)
         }
         pendingSaveWorkItem = item
         lock.unlock()
@@ -382,316 +618,262 @@ public final class LocalSearchIndexStore: @unchecked Sendable {
         }
     }
 
-    private static func writeBinary(_ snapshot: IndexState, to url: URL) {
+    private func persistCompactedLockedIO(to url: URL, forceWrite: Bool) {
+        lock.lock()
+        let snapshot = baseSnapshot
+        let overlay = delta
+        let showHidden = lastShowHiddenFlag
+        let completed = isCompletedFlag
+        let updatedAt = updatedAtValue > 0 ? updatedAtValue : Date().timeIntervalSince1970
+        let dirty = isDirty
+        lock.unlock()
+
+        if !dirty && overlay.isEmpty && !forceWrite && FileManager.default.fileExists(atPath: url.path) {
+            return
+        }
+        guard snapshot != nil || !overlay.isEmpty else { return }
+
         let dir = url.deletingLastPathComponent()
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
 
-        var out = Data()
-        let estimated = 64 + snapshot.dirPaths.count * 40 + snapshot.entries.count * 26
-        out.reserveCapacity(min(estimated, 128 * 1024 * 1024))
-
-        out.append(contentsOf: binaryMagic)
-        appendUInt32(&out, binaryVersion)
-        out.append(snapshot.lastShowHidden ? 1 : 0)
-        out.append(snapshot.isCompleted ? 1 : 0)
-        appendDouble(&out, snapshot.updatedAt > 0 ? snapshot.updatedAt : Date().timeIntervalSince1970)
-
-        appendUInt32(&out, UInt32(snapshot.dirPaths.count))
-        for d in snapshot.dirPaths {
-            let utf8 = Array(d.utf8)
-            let len = min(utf8.count, Int(UInt16.max))
-            appendUInt16(&out, UInt16(len))
-            out.append(contentsOf: utf8.prefix(len))
+        var writeOK = false
+        if overlay.isEmpty, let snapshot {
+            writeOK = (yuan_yfl4_write_atomic(url.path, snapshot.rawPointer, snapshot.byteLength) == 0)
+        } else if let compacted = Self.compactToBuffer(
+            base: snapshot,
+            overlay: overlay,
+            showHidden: showHidden,
+            isCompleted: completed,
+            updatedAt: updatedAt
+        ) {
+            var buf = compacted
+            if let data = buf.data, buf.size > 0 {
+                writeOK = (yuan_yfl4_write_atomic(url.path, data, buf.size) == 0)
+            }
+            yuan_yfl4_free_buffer(&buf)
         }
 
-        appendUInt32(&out, UInt32(snapshot.entries.count))
-        for e in snapshot.entries {
-            appendInt32(&out, e.parentIndex)
-            out.append(e.flags)
-            let utf8 = Array(e.name.utf8)
-            let len = min(utf8.count, Int(UInt16.max))
-            appendUInt16(&out, UInt16(len))
-            out.append(contentsOf: utf8.prefix(len))
-        }
-
-        try? out.write(to: url, options: .atomic)
-    }
-
-    private static func decodeBinary(_ data: Data) -> IndexState? {
-        guard data.count >= 26 else { return nil }
-        return data.withUnsafeBytes { raw -> IndexState? in
-            guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return nil }
-            let count = raw.count
-            for i in 0..<8 {
-                if base[i] != binaryMagic[i] { return nil }
-            }
-            var offset = 8
-            guard let version = readUInt32(base, count, &offset), version == binaryVersion else { return nil }
-            guard offset + 2 <= count else { return nil }
-            let showHidden = base[offset] != 0; offset += 1
-            let isCompleted = base[offset] != 0; offset += 1
-            guard let updatedAt = readDouble(base, count, &offset) else { return nil }
-            guard let dirCountU32 = readUInt32(base, count, &offset) else { return nil }
-            let dirCount = Int(dirCountU32)
-            guard dirCount >= 0 && dirCount <= 10_000_000 else { return nil }
-
-            var loaded = IndexState()
-            loaded.lastShowHidden = showHidden
-            loaded.isCompleted = isCompleted
-            loaded.updatedAt = updatedAt
-            loaded.dirPaths.reserveCapacity(dirCount)
-            loaded.dirPinyin = Array(repeating: nil, count: dirCount)
-            loaded.dirIndexByPath.reserveCapacity(dirCount)
-
-            for i in 0..<dirCount {
-                guard let len = readUInt16(base, count, &offset) else { return nil }
-                let n = Int(len)
-                guard offset + n <= count else { return nil }
-                let slice = UnsafeBufferPointer(start: base.advanced(by: offset), count: n)
-                let path = String(decoding: slice, as: UTF8.self)
-                offset += n
-                loaded.dirPaths.append(path)
-                loaded.dirIndexByPath[path] = Int32(i)
-            }
-
-            guard let entryCountU32 = readUInt32(base, count, &offset) else { return nil }
-            let entryCount = Int(entryCountU32)
-            guard entryCount >= 0 && entryCount <= 30_000_000 else { return nil }
-            loaded.entries.reserveCapacity(entryCount)
-
-            for _ in 0..<entryCount {
-                guard let pIdx = readInt32(base, count, &offset) else { return nil }
-                guard offset + 1 <= count else { return nil }
-                let flags = base[offset]; offset += 1
-                guard let len = readUInt16(base, count, &offset) else { return nil }
-                let n = Int(len)
-                guard offset + n <= count else { return nil }
-                let slice = UnsafeBufferPointer(start: base.advanced(by: offset), count: n)
-                let name = String(decoding: slice, as: UTF8.self)
-                offset += n
-                if pIdx >= 0 && Int(pIdx) < dirCount {
-                    loaded.entries.append(CompactLocalEntry(parentIndex: pIdx, name: name, flags: flags))
+        if writeOK {
+            if let mmapped = YFL4Snapshot.openMmap(url: url) {
+                lock.lock()
+                // Only clear delta if no newer edits raced while we were compacting/writing.
+                if delta.netCountDelta == overlay.netCountDelta &&
+                    delta.addedByDir.count == overlay.addedByDir.count &&
+                    delta.removedPaths.count == overlay.removedPaths.count &&
+                    delta.replacedDirs.count == overlay.replacedDirs.count {
+                    baseSnapshot = mmapped
+                    delta = DeltaOverlay()
+                    isDirty = false
+                } else {
+                    isDirty = true
                 }
+                lock.unlock()
+                postDidChange()
+            } else {
+                lock.lock()
+                isDirty = false
+                lock.unlock()
             }
-
-            loaded.hasPartialIndex = !loaded.entries.isEmpty
-            return loaded
         }
     }
 
-    private static func appendUInt16(_ data: inout Data, _ value: UInt16) {
-        var v = value.littleEndian
-        withUnsafeBytes(of: &v) { data.append(contentsOf: $0) }
-    }
+    // MARK: - O(1) Delta Overlay Mutations (Zero Full-Array Scans)
 
-    private static func appendUInt32(_ data: inout Data, _ value: UInt32) {
-        var v = value.littleEndian
-        withUnsafeBytes(of: &v) { data.append(contentsOf: $0) }
-    }
-
-    private static func appendInt32(_ data: inout Data, _ value: Int32) {
-        var v = value.littleEndian
-        withUnsafeBytes(of: &v) { data.append(contentsOf: $0) }
-    }
-
-    private static func appendDouble(_ data: inout Data, _ value: Double) {
-        var v = value.bitPattern.littleEndian
-        withUnsafeBytes(of: &v) { data.append(contentsOf: $0) }
-    }
-
-    private static func readUInt16(_ base: UnsafePointer<UInt8>, _ count: Int, _ offset: inout Int) -> UInt16? {
-        guard offset + 2 <= count else { return nil }
-        var v: UInt16 = 0
-        withUnsafeMutableBytes(of: &v) { dst in
-            dst.copyBytes(from: UnsafeBufferPointer(start: base.advanced(by: offset), count: 2))
-        }
-        offset += 2
-        return UInt16(littleEndian: v)
-    }
-
-    private static func readUInt32(_ base: UnsafePointer<UInt8>, _ count: Int, _ offset: inout Int) -> UInt32? {
-        guard offset + 4 <= count else { return nil }
-        var v: UInt32 = 0
-        withUnsafeMutableBytes(of: &v) { dst in
-            dst.copyBytes(from: UnsafeBufferPointer(start: base.advanced(by: offset), count: 4))
-        }
-        offset += 4
-        return UInt32(littleEndian: v)
-    }
-
-    private static func readInt32(_ base: UnsafePointer<UInt8>, _ count: Int, _ offset: inout Int) -> Int32? {
-        guard let u = readUInt32(base, count, &offset) else { return nil }
-        return Int32(bitPattern: u)
-    }
-
-    private static func readDouble(_ base: UnsafePointer<UInt8>, _ count: Int, _ offset: inout Int) -> Double? {
-        guard offset + 8 <= count else { return nil }
-        var v: UInt64 = 0
-        withUnsafeMutableBytes(of: &v) { dst in
-            dst.copyBytes(from: UnsafeBufferPointer(start: base.advanced(by: offset), count: 8))
-        }
-        offset += 8
-        return Double(bitPattern: UInt64(littleEndian: v))
-    }
-
-    // MARK: - Incremental & Live Updates
-
-    /// Incrementally inserts or updates a single freshly created/downloaded local path into the in-memory index.
     public func upsertPath(_ rawPath: String, isDirectory: Bool) {
         let normPath = Self.canonicalRootPath(rawPath)
         guard normPath != "/" else { return }
-        let ns = normPath as NSString
-        let name = ns.lastPathComponent
+        let (parentPath, name) = Self.splitParentAndName(normPath)
         guard !name.isEmpty else { return }
-        let parentRaw = ns.deletingLastPathComponent
-        let parentPath = parentRaw.isEmpty ? "/" : parentRaw
-
-        var flags: UInt8 = isDirectory ? Self.flagIsDirectory : 0
-        if name.utf8.contains(where: { $0 >= 0x80 }) {
-            flags |= Self.flagHasNonASCII
-        }
+        let isHidden = name.hasPrefix(".") || Self.isHiddenPath(parentPath)
 
         lock.lock()
-        let parentIdx = internDirLocked(parentPath, in: &state)
-        if !state.entries.contains(where: { $0.parentIndex == parentIdx && $0.name == name }) {
-            state.entries.append(CompactLocalEntry(parentIndex: parentIdx, name: name, flags: flags))
-            state.hasPartialIndex = true
-            state.updatedAt = Date().timeIntervalSince1970
+        let base = baseSnapshot
+        var changed = false
+        let wasRemoved = delta.removedPaths.remove(normPath) != nil
+        if var existing = delta.addedByDir[parentPath]?[name] {
+            if existing.isDirectory != isDirectory {
+                existing.isDirectory = isDirectory
+                delta.addedByDir[parentPath]?[name] = existing
+                changed = true
+            }
+        } else {
+            let existsInBase = (!delta.replacedDirs.contains(parentPath)) && (base?.contains(parentDir: parentPath, name: name) ?? false)
+            if wasRemoved {
+                delta.addedByDir[parentPath, default: [:]][name] = DeltaEntry(isDirectory: isDirectory, isHidden: isHidden)
+                delta.netCountDelta += 1
+                changed = true
+            } else if !existsInBase {
+                delta.addedByDir[parentPath, default: [:]][name] = DeltaEntry(isDirectory: isDirectory, isHidden: isHidden)
+                delta.netCountDelta += 1
+                changed = true
+            }
+        }
+        if changed {
+            updatedAtValue = Date().timeIntervalSince1970
+            isDirty = true
         }
         lock.unlock()
     }
 
-    /// Removes a deleted path (and any cached child entries if it was a directory).
     public func removePath(_ rawPath: String) {
         let normPath = Self.normalizePath(URL(fileURLWithPath: rawPath).standardizedFileURL.path)
         guard normPath != "/" else { return }
+        let (parentPath, name) = Self.splitParentAndName(normPath)
+        guard !name.isEmpty else { return }
+
         lock.lock()
-        let changed = removePathLocked(normPath, in: &state)
+        var changed = false
+        if let removed = delta.addedByDir[parentPath]?.removeValue(forKey: name) {
+            if delta.addedByDir[parentPath]?.isEmpty == true {
+                delta.addedByDir.removeValue(forKey: parentPath)
+            }
+            delta.netCountDelta -= 1
+            changed = true
+            if removed.isDirectory {
+                let pfx = normPath + "/"
+                for dirKey in Array(delta.addedByDir.keys) where dirKey == normPath || dirKey.hasPrefix(pfx) {
+                    if let sub = delta.addedByDir.removeValue(forKey: dirKey) {
+                        delta.netCountDelta -= sub.count
+                    }
+                }
+            }
+        }
+        if let base = baseSnapshot {
+            let inBase = (!delta.replacedDirs.contains(parentPath)) && base.contains(parentDir: parentPath, name: name)
+            if inBase && delta.removedPaths.insert(normPath).inserted {
+                delta.netCountDelta -= 1
+                changed = true
+            }
+            if base.hasSubdirPrefix(normPath) {
+                delta.removedDirPrefixes.insert(normPath)
+                changed = true
+            }
+        }
         if changed {
-            state.updatedAt = Date().timeIntervalSince1970
+            updatedAtValue = Date().timeIntervalSince1970
+            isDirty = true
         }
         lock.unlock()
     }
 
-    /// Reconciles a single existing directory against disk: removes deleted entries
-    /// (including subtrees of deleted folders) and inserts newly created/renamed items.
+    /// Reconciles a single directory against disk in O(entries_in_dir) using POSIX `opendir`/`readdir`.
     @discardableResult
     public func reconcileDirectory(_ rawDirPath: String, showHidden: Bool) -> Bool {
         let normDir = Self.normalizePath(URL(fileURLWithPath: rawDirPath).standardizedFileURL.path)
-        guard normDir != "/", !Self.shouldPruneAbsolutePath(normDir) else { return false }
+        guard normDir != "/" else { return false }
         if !showHidden && Self.isHiddenPath(normDir) { return false }
 
         var st = stat()
         guard lstat(normDir, &st) == 0, (st.st_mode & S_IFMT) == S_IFDIR else {
-            lock.lock()
-            let changed = removePathLocked(normDir, in: &state)
-            if changed {
-                state.updatedAt = Date().timeIntervalSince1970
-            }
-            lock.unlock()
-            if changed { saveToDiskAsync(debouncedSeconds: 1.5) }
+            let before = entryCount
+            removePath(normDir)
+            let changed = (entryCount != before)
+            if changed { saveToDiskAsync(debouncedSeconds: 20.0) }
             return changed
         }
 
-        let fm = FileManager.default
-        guard let diskNamesRaw = try? fm.contentsOfDirectory(atPath: normDir) else { return false }
-        var diskNames = Set<String>()
-        diskNames.reserveCapacity(diskNamesRaw.count)
-        for name in diskNamesRaw {
-            if !showHidden && name.hasPrefix(".") { continue }
-            diskNames.insert(name)
+        // Fast POSIX directory scan (zero Foundation resource dictionary overhead).
+        guard let dp = opendir(normDir) else { return false }
+        defer { closedir(dp) }
+        let dfd = dirfd(dp)
+        var freshEntries: [String: DeltaEntry] = [:]
+        while let de = readdir(dp) {
+            let name = withUnsafePointer(to: de.pointee.d_name) { ptr in
+                ptr.withMemoryRebound(to: CChar.self, capacity: Int(MAXNAMLEN) + 1) { String(cString: $0) }
+            }
+            if name == "." || name == ".." || name.isEmpty { continue }
+            let hidden = name.hasPrefix(".")
+            if !showHidden && hidden { continue }
+            var isDir = false
+            if de.pointee.d_type == DT_DIR {
+                isDir = true
+            } else if de.pointee.d_type == DT_UNKNOWN {
+                var cst = stat()
+                if fstatat(dfd, name, &cst, AT_SYMLINK_NOFOLLOW) == 0 && (cst.st_mode & S_IFMT) == S_IFDIR {
+                    isDir = true
+                }
+            }
+            if isDir && Self.globalSkipDirNames.contains(name) { continue }
+            freshEntries[name] = DeltaEntry(isDirectory: isDir, isHidden: hidden)
         }
-
-        var didChange = false
-        var newSubdirs: [String] = []
 
         lock.lock()
-        let pIdx = internDirLocked(normDir, in: &state)
-        var indexedNames = Set<String>()
-        var stalePaths: [String] = []
-        for e in state.entries where e.parentIndex == pIdx {
-            if diskNames.contains(e.name) {
-                indexedNames.insert(e.name)
-            } else {
-                let full = (normDir == "/") ? "/\(e.name)" : "\(normDir)/\(e.name)"
-                stalePaths.append(full)
+        let base = baseSnapshot
+        var currentEntries: [String: DeltaEntry] = [:]
+        var baseCountInDir = 0
+        if delta.replacedDirs.contains(normDir) {
+            currentEntries = delta.addedByDir[normDir] ?? [:]
+        } else {
+            if let base {
+                let rawBase = base.directEntries(inDir: normDir)
+                baseCountInDir = rawBase.count
+                for (name, info) in rawBase {
+                    if !showHidden && info.isHidden { continue }
+                    let full = (normDir == "/") ? "/\(name)" : "\(normDir)/\(name)"
+                    if delta.removedPaths.contains(full) { continue }
+                    currentEntries[name] = DeltaEntry(isDirectory: info.isDirectory, isHidden: info.isHidden)
+                }
             }
-        }
-        for stale in stalePaths {
-            if removePathLocked(stale, in: &state) {
-                didChange = true
-            }
-        }
-        let refreshedParentIdx = internDirLocked(normDir, in: &state)
-        for name in diskNames where !indexedNames.contains(name) {
-            let full = (normDir == "/") ? "/\(name)" : "\(normDir)/\(name)"
-            var cst = stat()
-            guard lstat(full, &cst) == 0 else { continue }
-            let isDir = (cst.st_mode & S_IFMT) == S_IFDIR
-            if isDir && Self.globalSkipDirNames.contains(name) { continue }
-            var flags: UInt8 = isDir ? Self.flagIsDirectory : 0
-            if name.utf8.contains(where: { $0 >= 0x80 }) {
-                flags |= Self.flagHasNonASCII
-            }
-            state.entries.append(CompactLocalEntry(parentIndex: refreshedParentIdx, name: name, flags: flags))
-            state.hasPartialIndex = true
-            didChange = true
-            if isDir {
-                let ext = (name as NSString).pathExtension.lowercased()
-                if ext.isEmpty || !Self.bundleExtensionsToStopAt.contains(ext) {
-                    newSubdirs.append(full)
+            if let overlayAdd = delta.addedByDir[normDir] {
+                for (name, info) in overlayAdd {
+                    if !showHidden && info.isHidden { continue }
+                    currentEntries[name] = info
                 }
             }
         }
+
+        if currentEntries == freshEntries {
+            lock.unlock()
+            return false
+        }
+
+        // Remove any deleted subdirectories from base/delta subtrees.
+        for (oldName, oldInfo) in currentEntries where freshEntries[oldName] == nil && oldInfo.isDirectory {
+            let full = (normDir == "/") ? "/\(oldName)" : "\(normDir)/\(oldName)"
+            delta.removedDirPrefixes.insert(full)
+            let pfx = full + "/"
+            for key in Array(delta.addedByDir.keys) where key == full || key.hasPrefix(pfx) {
+                if let removedMap = delta.addedByDir.removeValue(forKey: key) {
+                    delta.netCountDelta -= removedMap.count
+                }
+            }
+        }
+
+        // Update netCountDelta cleanly when transitioning this dir to replacedDirs.
+        if delta.replacedDirs.contains(normDir) {
+            let prev = delta.addedByDir[normDir]?.count ?? 0
+            delta.netCountDelta += (freshEntries.count - prev)
+        } else {
+            // Remove any prior per-file removedPaths for this directory since replacedDirs supersedes them.
+            let pfx = normDir + "/"
+            for rp in Array(delta.removedPaths) {
+                if rp.hasPrefix(pfx) {
+                    let rest = rp.dropFirst(pfx.count)
+                    if !rest.contains("/") {
+                        delta.removedPaths.remove(rp)
+                    }
+                }
+            }
+            let prevAdded = delta.addedByDir[normDir]?.count ?? 0
+            // Net change replaces (baseCountInDir + prevAdded) entries with freshEntries.count.
+            delta.netCountDelta += (freshEntries.count - (baseCountInDir + prevAdded))
+            delta.replacedDirs.insert(normDir)
+        }
+
+        if freshEntries.isEmpty {
+            delta.addedByDir.removeValue(forKey: normDir)
+        } else {
+            delta.addedByDir[normDir] = freshEntries
+        }
+        updatedAtValue = Date().timeIntervalSince1970
+        isDirty = true
         lock.unlock()
 
-        if !newSubdirs.isEmpty {
-            var subBatch: [(parentPath: String, name: String, flags: UInt8)] = []
-            for dir in newSubdirs.prefix(10) where !Self.shouldPruneAbsolutePath(dir) {
-                Self.crawlSingleRoot(
-                    rootPath: dir,
-                    showHidden: showHidden,
-                    deferUserLibrary: false,
-                    skipUsrLocal: false,
-                    skipSubtrees: [],
-                    maxLocalEntries: 5_000,
-                    isCancelled: { false },
-                    onBatch: { items, _ in
-                        subBatch.append(contentsOf: items)
-                    }
-                )
-            }
-            if !subBatch.isEmpty {
-                lock.lock()
-                var perDirSets: [Int32: Set<String>] = [:]
-                for ins in subBatch {
-                    let pid = internDirLocked(ins.parentPath, in: &state)
-                    if perDirSets[pid] == nil {
-                        var s = Set<String>()
-                        for e in state.entries where e.parentIndex == pid { s.insert(e.name) }
-                        perDirSets[pid] = s
-                    }
-                    if perDirSets[pid]?.insert(ins.name).inserted == true {
-                        state.entries.append(CompactLocalEntry(parentIndex: pid, name: ins.name, flags: ins.flags))
-                        state.hasPartialIndex = true
-                        didChange = true
-                    }
-                }
-                lock.unlock()
-            }
-        }
-
-        if didChange {
-            lock.lock()
-            state.updatedAt = Date().timeIntervalSince1970
-            lock.unlock()
-            saveToDiskAsync(debouncedSeconds: 1.5)
-        }
-        return didChange
+        saveToDiskAsync(debouncedSeconds: 20.0)
+        return true
     }
 
-    /// Applies real-time `FSEvents` path notifications incrementally.
-    /// Reconciles existing directories directly so coalesced parent-dir events never miss new/deleted files.
+    /// O(1)-per-path incremental update handler for macOS `FSEvents` notifications.
     @discardableResult
     public func applyFilesystemChanges(paths: [String], showHidden: Bool) -> Bool {
         guard !paths.isEmpty else { return false }
@@ -701,70 +883,32 @@ public final class LocalSearchIndexStore: @unchecked Sendable {
 
         for raw in paths {
             let norm = Self.normalizePath(URL(fileURLWithPath: raw).standardizedFileURL.path)
-            if norm == "/" || Self.shouldPruneAbsolutePath(norm) { continue }
+            if norm == "/" { continue }
             uniqueNorm.insert(norm)
         }
-
-        var inserts: [(parentPath: String, name: String, flags: UInt8)] = []
-        var removals: [String] = []
 
         for norm in uniqueNorm {
             if !showHidden && Self.isHiddenPath(norm) { continue }
             var st = stat()
             if lstat(norm, &st) != 0 {
-                removals.append(norm)
-                let parent = (norm as NSString).deletingLastPathComponent
-                if !parent.isEmpty && parent != "/" {
-                    dirsToReconcile.insert(parent)
-                }
+                let before = entryCount
+                removePath(norm)
+                if entryCount != before { didChange = true }
+                let (parent, _) = Self.splitParentAndName(norm)
+                if parent != "/" { dirsToReconcile.insert(parent) }
                 continue
             }
             let isDir = (st.st_mode & S_IFMT) == S_IFDIR
             if isDir {
-                if Self.globalSkipDirNames.contains((norm as NSString).lastPathComponent) { continue }
+                let (_, name) = Self.splitParentAndName(norm)
+                if Self.globalSkipDirNames.contains(name) { continue }
                 dirsToReconcile.insert(norm)
-                continue
-            }
-            let ns = norm as NSString
-            let name = ns.lastPathComponent
-            if name.isEmpty { continue }
-            let parentRaw = ns.deletingLastPathComponent
-            let parentPath = parentRaw.isEmpty ? "/" : parentRaw
-            var flags: UInt8 = 0
-            if name.utf8.contains(where: { $0 >= 0x80 }) {
-                flags |= Self.flagHasNonASCII
-            }
-            inserts.append((parentPath, name, flags))
-        }
-
-        lock.lock()
-        for rem in removals {
-            if removePathLocked(rem, in: &state) {
-                didChange = true
-            }
-        }
-        var existingNamesCache: [Int32: Set<String>] = [:]
-        for ins in inserts {
-            let pIdx = internDirLocked(ins.parentPath, in: &state)
-            let alreadyKnown: Bool
-            if let set = existingNamesCache[pIdx] {
-                alreadyKnown = set.contains(ins.name)
             } else {
-                var s = Set<String>()
-                for e in state.entries where e.parentIndex == pIdx {
-                    s.insert(e.name)
-                }
-                existingNamesCache[pIdx] = s
-                alreadyKnown = s.contains(ins.name)
-            }
-            if !alreadyKnown {
-                existingNamesCache[pIdx]?.insert(ins.name)
-                state.entries.append(CompactLocalEntry(parentIndex: pIdx, name: ins.name, flags: ins.flags))
-                state.hasPartialIndex = true
-                didChange = true
+                let before = entryCount
+                upsertPath(norm, isDirectory: false)
+                if entryCount != before { didChange = true }
             }
         }
-        lock.unlock()
 
         for dir in dirsToReconcile.prefix(32) {
             if reconcileDirectory(dir, showHidden: showHidden) {
@@ -773,76 +917,579 @@ public final class LocalSearchIndexStore: @unchecked Sendable {
         }
 
         if didChange {
-            lock.lock()
-            state.updatedAt = Date().timeIntervalSince1970
-            lock.unlock()
-            saveToDiskAsync(debouncedSeconds: 1.5)
+            saveToDiskAsync(debouncedSeconds: 20.0)
         }
         return didChange
     }
 
-    private func removePathLocked(_ normPath: String, in target: inout IndexState) -> Bool {
-        let ns = normPath as NSString
-        let name = ns.lastPathComponent
-        let parentRaw = ns.deletingLastPathComponent
-        let parentPath = parentRaw.isEmpty ? "/" : parentRaw
-        let prefix = normPath + "/"
-
-        var removedDirIndices = Set<Int32>()
-        for (dirPath, idx) in target.dirIndexByPath {
-            if dirPath == normPath || dirPath.hasPrefix(prefix) {
-                removedDirIndices.insert(idx)
-            }
-        }
-        let parentIdx = target.dirIndexByPath[parentPath]
-        guard parentIdx != nil || !removedDirIndices.isEmpty else { return false }
-
-        let before = target.entries.count
-        target.entries.removeAll { entry in
-            if removedDirIndices.contains(entry.parentIndex) { return true }
-            if let pIdx = parentIdx, entry.parentIndex == pIdx && entry.name == name {
-                return true
-            }
-            return false
-        }
-        for (dirPath, idx) in Array(target.dirIndexByPath) where removedDirIndices.contains(idx) {
-            target.dirIndexByPath.removeValue(forKey: dirPath)
-            target.completedSubtrees.remove(dirPath)
-        }
-        return target.entries.count != before
-    }
-
-    /// Fast helper for unit tests and bulk ingestion using interned directory storage.
+    /// Fast bulk synthetic ingestion built directly into a contiguous `YFL4` blob.
     public func ingestSyntheticEntries(parentPath: String, names: [String], isDirectory: Bool = false) {
         let normParent = Self.normalizePath(parentPath)
+        guard !names.isEmpty else { return }
+        guard let syntheticBlob = Self.buildSingleDirYFL4(
+            parentPath: normParent,
+            names: names,
+            isDirectory: isDirectory,
+            showHidden: lastShowHiddenFlag,
+            isCompleted: false,
+            updatedAt: Date().timeIntervalSince1970
+        ) else { return }
+
         lock.lock()
-        let parentIdx = internDirLocked(normParent, in: &state)
-        state.entries.reserveCapacity(state.entries.count + names.count)
-        for name in names {
-            var flags: UInt8 = isDirectory ? Self.flagIsDirectory : 0
-            if name.utf8.contains(where: { $0 >= 0x80 }) {
-                flags |= Self.flagHasNonASCII
-            }
-            state.entries.append(CompactLocalEntry(parentIndex: parentIdx, name: name, flags: flags))
-        }
-        state.hasPartialIndex = !state.entries.isEmpty
+        let existing = baseSnapshot
+        let showHidden = lastShowHiddenFlag
+        let completed = isCompletedFlag
         lock.unlock()
+
+        let mergedSnap: YFL4Snapshot?
+        if let existing {
+            mergedSnap = Self.mergeSnapshots(
+                [existing, syntheticBlob],
+                showHidden: showHidden,
+                isCompleted: completed,
+                updatedAt: Date().timeIntervalSince1970
+            )
+        } else {
+            mergedSnap = syntheticBlob
+        }
+
+        if let mergedSnap {
+            lock.lock()
+            baseSnapshot = mergedSnap
+            delta = DeltaOverlay()
+            updatedAtValue = Date().timeIntervalSince1970
+            isDirty = true
+            lock.unlock()
+        }
     }
 
-    private func internDirLocked(_ path: String, in target: inout IndexState) -> Int32 {
-        if let existing = target.dirIndexByPath[path] {
-            return existing
+    // MARK: - Parallel C `getattrlistbulk(2)` Whole-Mac Crawler
+
+    public func buildWholeMacIndex(
+        priorityRoot: String?,
+        showHidden: Bool,
+        customRoots: [String]? = nil,
+        resume: Bool = true,
+        isSilentRefresh: Bool = false,
+        maxEntries: Int = 25_000_000,
+        isCancelled: @escaping @Sendable () -> Bool,
+        onProgress: @escaping @Sendable (LocalCrawlProgress) -> Void
+    ) {
+        _ = maxEntries
+        let useStaging = isSilentRefresh && !resume
+        if !resume && !useStaging {
+            clear(removeDiskCache: false)
         }
-        let idx = Int32(target.dirPaths.count)
-        target.dirPaths.append(path)
-        target.dirPinyin.append(nil) // Computed lazily only for ASCII Pinyin queries
-        target.dirIndexByPath[path] = idx
-        return idx
+
+        let normPriority: String? = priorityRoot.map(Self.canonicalRootPath)
+        let fm = FileManager.default
+
+        // Build ordered root list (Phase 1 = priorityRoot, Phase 2 = user/system/custom roots).
+        var phase1Roots: [String] = []
+        var phase2Roots: [String] = []
+
+        if let customRoots {
+            if let normPriority, fm.fileExists(atPath: normPriority) {
+                phase1Roots = [normPriority]
+            }
+            phase2Roots = customRoots
+                .map(Self.canonicalRootPath)
+                .filter { $0 != "/" && fm.fileExists(atPath: $0) }
+        } else {
+            if let normPriority, normPriority != "/", fm.fileExists(atPath: normPriority) {
+                phase1Roots = [normPriority]
+            }
+            phase2Roots = Self.defaultWholeMacRoots(fm: fm)
+        }
+
+        // Deduplicate & skip roots already completed when resuming.
+        lock.lock()
+        let prevCompletedRoots = useStaging ? Set<String>() : completedRoots
+        let prevSnapshot = useStaging ? nil : baseSnapshot
+        let prevShowHidden = lastShowHiddenFlag
+        if !useStaging {
+            lastShowHiddenFlag = showHidden
+            isCompletedFlag = false
+        }
+        lock.unlock()
+
+        var existingSnaps: [YFL4Snapshot] = []
+        if let prevSnapshot, resume, prevShowHidden == showHidden {
+            existingSnaps.append(prevSnapshot)
+        }
+        var crawledSnaps: [YFL4Snapshot] = existingSnaps
+        var newlyCompletedRoots: Set<String> = prevCompletedRoots
+        var cumulativeCount = existingSnaps.reduce(0) { $0 + $1.entryCount }
+        var finishedExcluded: [String] = []
+        var wasCancelled = false
+
+        final class CallbackBox: @unchecked Sendable {
+            let isCancelled: () -> Bool
+            let onProgress: (UInt64, String) -> Void
+            init(isCancelled: @escaping () -> Bool, onProgress: @escaping (UInt64, String) -> Void) {
+                self.isCancelled = isCancelled
+                self.onProgress = onProgress
+            }
+        }
+
+        let cancelCFn: yfl4_cancel_fn = { ctx in
+            guard let ctx else { return 0 }
+            let box = Unmanaged<CallbackBox>.fromOpaque(ctx).takeUnretainedValue()
+            return box.isCancelled() ? 1 : 0
+        }
+
+        let progressCFn: yfl4_progress_fn = { count, cpath, ctx in
+            guard let ctx else { return }
+            let box = Unmanaged<CallbackBox>.fromOpaque(ctx).takeUnretainedValue()
+            let path = cpath.map { String(cString: $0) } ?? ""
+            box.onProgress(count, path)
+        }
+
+        let totalWork = max(1, phase1Roots.count + phase2Roots.count)
+        var doneWork = 0
+
+        func runRoot(_ root: String, phase: Int) {
+            if isCancelled() {
+                wasCancelled = true
+                return
+            }
+            if newlyCompletedRoots.contains(root) && resume {
+                finishedExcluded.append(root)
+                doneWork += 1
+                return
+            }
+
+            let baseDoneCount = cumulativeCount
+            let box = CallbackBox(
+                isCancelled: isCancelled,
+                onProgress: { [useStaging] count, curPath in
+                    if useStaging { return }
+                    let frac = min(0.96, max(0.02, Double(doneWork) / Double(totalWork) + 0.15 / Double(totalWork)))
+                    onProgress(LocalCrawlProgress(
+                        phase: phase,
+                        scannedCount: baseDoneCount + Int(count),
+                        progress: frac,
+                        currentPath: curPath,
+                        isCompleted: false
+                    ))
+                }
+            )
+            let boxPtr = Unmanaged.passUnretained(box).toOpaque()
+
+            var rawBuf = YFL4RawBuffer()
+            let exC = finishedExcluded.map { strdup($0) }
+            defer { exC.forEach { if let p = $0 { free(p) } } }
+
+            let rc: Int32 = exC.withUnsafeBufferPointer { exBuf in
+                let constPtr = exBuf.baseAddress.map { UnsafePointer<UnsafePointer<CChar>?>(OpaquePointer($0)) }
+                return root.withCString { cRoot in
+                    yuan_yfl4_crawl_root(
+                        cRoot,
+                        showHidden ? 1 : 0,
+                        0, // auto CPU workers (min(6, max(2, cores)))
+                        constPtr,
+                        exBuf.count,
+                        cancelCFn,
+                        progressCFn,
+                        boxPtr,
+                        &rawBuf
+                    )
+                }
+            }
+
+            let cancelledThisRoot = (rawBuf.wasCancelled != 0) || isCancelled()
+            if rc == 0, let snap = YFL4Snapshot.adopt(buffer: rawBuf) {
+                crawledSnaps.append(snap)
+                cumulativeCount += snap.entryCount
+                if !cancelledThisRoot {
+                    newlyCompletedRoots.insert(root)
+                    finishedExcluded.append(root)
+                }
+            } else {
+                yuan_yfl4_free_buffer(&rawBuf)
+            }
+
+            doneWork += 1
+            if cancelledThisRoot {
+                wasCancelled = true
+            }
+
+            if !useStaging {
+                let frac = min(0.98, max(0.02, Double(doneWork) / Double(totalWork)))
+                onProgress(LocalCrawlProgress(
+                    phase: phase,
+                    scannedCount: cumulativeCount,
+                    progress: frac,
+                    currentPath: root,
+                    isCompleted: false
+                ))
+            }
+        }
+
+        for r in phase1Roots {
+            runRoot(r, phase: 1)
+            if wasCancelled || isCancelled() {
+                wasCancelled = true
+                break
+            }
+        }
+
+        if !wasCancelled && !isCancelled() {
+            for r in phase2Roots {
+                runRoot(r, phase: 2)
+                if wasCancelled || isCancelled() {
+                    wasCancelled = true
+                    break
+                }
+            }
+        }
+
+        let completed = !wasCancelled && !isCancelled()
+        let now = Date().timeIntervalSince1970
+        let finalSnap: YFL4Snapshot?
+        if crawledSnaps.count == 1 {
+            finalSnap = crawledSnaps[0]
+        } else if crawledSnaps.count > 1 {
+            finalSnap = Self.mergeSnapshots(crawledSnaps, showHidden: showHidden, isCompleted: completed, updatedAt: now)
+        } else {
+            finalSnap = nil
+        }
+
+        let finalCount: Int
+        if useStaging {
+            if completed, let finalSnap {
+                lock.lock()
+                baseSnapshot = finalSnap
+                delta = DeltaOverlay()
+                completedRoots = newlyCompletedRoots
+                lastShowHiddenFlag = showHidden
+                isCompletedFlag = true
+                updatedAtValue = now
+                isDirty = true
+                finalCount = effectiveEntryCountLocked()
+                lock.unlock()
+                saveToDiskAsync(debouncedSeconds: 0.4)
+            } else {
+                lock.lock()
+                finalCount = effectiveEntryCountLocked()
+                lock.unlock()
+            }
+        } else {
+            lock.lock()
+            if let finalSnap {
+                baseSnapshot = finalSnap
+                delta = DeltaOverlay()
+            }
+            completedRoots = newlyCompletedRoots
+            lastShowHiddenFlag = showHidden
+            isCompletedFlag = completed
+            updatedAtValue = now
+            isDirty = (finalSnap != nil)
+            finalCount = effectiveEntryCountLocked()
+            lock.unlock()
+            if finalCount > 0 {
+                saveToDiskAsync(debouncedSeconds: 0.4)
+            }
+        }
+
+        postDidChange()
+        onProgress(LocalCrawlProgress(
+            phase: completed ? 0 : 3,
+            scannedCount: finalCount,
+            progress: completed ? 1.0 : min(0.98, max(0.05, Double(doneWork) / Double(totalWork))),
+            currentPath: "",
+            isCompleted: completed
+        ))
+    }
+
+    private static func defaultWholeMacRoots(fm: FileManager) -> [String] {
+        var roots: [String] = []
+        let home = canonicalRootPath(NSHomeDirectory())
+        if fm.fileExists(atPath: home) {
+            roots.append(home)
+        }
+        if fm.fileExists(atPath: "/Applications") {
+            roots.append("/Applications")
+        }
+        if fm.fileExists(atPath: "/Users/Shared") {
+            roots.append("/Users/Shared")
+        }
+        let skipVolNames: Set<String> = ["Recovery", "Preboot", "VM", "Update", ".timemachine", "iSCPreboot", "Hardware", "xarts"]
+        if let vols = try? fm.contentsOfDirectory(atPath: "/Volumes") {
+            for name in vols.sorted() {
+                if name.hasPrefix(".") || skipVolNames.contains(name) { continue }
+                let volPath = "/Volumes/\(name)"
+                var st = stat()
+                guard lstat(volPath, &st) == 0 else { continue }
+                // Skip symlinks pointing to "/" (e.g. "Macintosh HD -> /").
+                if (st.st_mode & S_IFMT) == S_IFLNK {
+                    let resolved = URL(fileURLWithPath: volPath).resolvingSymlinksInPath().path
+                    if resolved == "/" { continue }
+                }
+                if (st.st_mode & S_IFMT) == S_IFDIR {
+                    roots.append(volPath)
+                }
+            }
+        }
+        return roots
+    }
+
+    // MARK: - High-Speed C Arena + Delta Overlay Search
+
+    public func search(
+        query: String,
+        preferredRoot: String?,
+        showHidden: Bool,
+        includeSpotlight: Bool = true,
+        limit: Int = 250
+    ) -> [LocalSearchHit] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let preparedQuery = FuzzyMatcher.prepare(trimmed) else { return [] }
+
+        let normPref: String?
+        let prefPrefix: String?
+        let resolvedPref: String?
+        let resolvedPrefPrefix: String?
+        if let preferredRoot {
+            let p = Self.normalizePath(URL(fileURLWithPath: preferredRoot).standardizedFileURL.path)
+            normPref = p
+            prefPrefix = (p == "/") ? "/" : p + "/"
+            let rp = Self.canonicalRootPath(preferredRoot)
+            resolvedPref = rp
+            resolvedPrefPrefix = (rp == "/") ? "/" : rp + "/"
+        } else {
+            normPref = nil
+            prefPrefix = nil
+            resolvedPref = nil
+            resolvedPrefPrefix = nil
+        }
+
+        func isInPreferred(_ path: String) -> Bool {
+            if let normPref, let prefPrefix, path == normPref || path.hasPrefix(prefPrefix) { return true }
+            if let resolvedPref, let resolvedPrefPrefix, path == resolvedPref || path.hasPrefix(resolvedPrefPrefix) { return true }
+            return false
+        }
+
+        lock.lock()
+        let snapshot = baseSnapshot
+        let overlay = delta
+        let indexReady = isCompletedFlag
+        lock.unlock()
+
+        let queryLower = trimmed.lowercased()
+        let tokens = queryLower.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        guard !tokens.isEmpty else { return [] }
+
+        var mergedByPath: [String: LocalSearchHit] = [:]
+        let tokenIsAlpha: [UInt8] = tokens.map { tok in
+            tok.utf8.contains { ($0 >= 0x30 && $0 <= 0x39) || ($0 >= 0x61 && $0 <= 0x7A) } ? 1 : 0
+        }
+        let anyASCIIAlpha = tokenIsAlpha.contains(1)
+
+        // 1. Contiguous C scan over mmap/arena YFL4 blob (< 5 ms for 500k entries).
+        if let snapshot {
+            let cTokens = tokens.map { strdup($0) }
+            let tokenLens = tokens.map { $0.utf8.count }
+            defer { cTokens.forEach { if let p = $0 { free(p) } } }
+
+            let maxDirect = max(limit * 2, 500)
+            var directHits = [YFL4SearchHit](repeating: YFL4SearchHit(), count: maxDirect)
+            let maxPyCandidates = anyASCIIAlpha ? min(snapshot.entryCount, 200_000) : 0
+            var pyCandidates = [UInt32](repeating: 0, count: maxPyCandidates)
+            var pyCount: Int = 0
+
+            let cPref = resolvedPref ?? normPref ?? ""
+            let directCount: Int = withExtendedLifetime(snapshot) {
+                cTokens.withUnsafeBufferPointer { tokBuf in
+                    let tokPtr = tokBuf.baseAddress.map { UnsafePointer<UnsafePointer<CChar>?>(OpaquePointer($0)) }
+                    return tokenLens.withUnsafeBufferPointer { lenBuf in
+                        tokenIsAlpha.withUnsafeBufferPointer { alphaBuf in
+                            cPref.withCString { prefPtr in
+                                directHits.withUnsafeMutableBufferPointer { hitBuf in
+                                    pyCandidates.withUnsafeMutableBufferPointer { pyBuf in
+                                        yuan_yfl4_search(
+                                            snapshot.rawPointer,
+                                            snapshot.byteLength,
+                                            tokPtr,
+                                            lenBuf.baseAddress,
+                                            alphaBuf.baseAddress,
+                                            tokens.count,
+                                            cPref.isEmpty ? nil : prefPtr,
+                                            cPref.utf8.count,
+                                            showHidden ? 1 : 0,
+                                            hitBuf.baseAddress,
+                                            hitBuf.count,
+                                            maxPyCandidates > 0 ? pyBuf.baseAddress : nil,
+                                            maxPyCandidates,
+                                            &pyCount
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            for i in 0..<directCount {
+                let h = directHits[i]
+                let e = snapshot.entry(at: h.entryIdx)
+                let parentPath = snapshot.dirPath(at: e.parentIdx)
+                let name = snapshot.entryName(for: e)
+                let fullPath = (parentPath == "/") ? "/\(name)" : "\(parentPath)/\(name)"
+                if overlay.isRemoved(fullPath: fullPath, parentPath: parentPath) { continue }
+                let isDir = (e.flags & UInt8(YFL4_FLAG_IS_DIR)) != 0
+                let inPref = isInPreferred(fullPath)
+                let finalScore = FuzzyMatcher.score(prepared: preparedQuery, name: name, path: fullPath) ?? Int(h.score)
+                mergedByPath[fullPath] = LocalSearchHit(
+                    path: fullPath,
+                    name: name,
+                    parentPath: parentPath,
+                    isDirectory: isDir,
+                    inPreferredRoot: inPref,
+                    fromSpotlight: false,
+                    score: finalScore
+                )
+            }
+
+            // Lazy Pinyin evaluation on non-ASCII entries & directories.
+            if anyASCIIAlpha && pyCount > 0 {
+                var dirPyCache: [UInt32: (full: String, initials: String)] = [:]
+                for i in 0..<pyCount {
+                    let eIdx = pyCandidates[i]
+                    let e = snapshot.entry(at: eIdx)
+                    let parentPath = snapshot.dirPath(at: e.parentIdx)
+                    let name = snapshot.entryName(for: e)
+                    let fullPath = (parentPath == "/") ? "/\(name)" : "\(parentPath)/\(name)"
+                    if overlay.isRemoved(fullPath: fullPath, parentPath: parentPath) { continue }
+                    if mergedByPath[fullPath] != nil { continue }
+
+                    let dPy: (full: String, initials: String)
+                    if let cached = dirPyCache[e.parentIdx] {
+                        dPy = cached
+                    } else if parentPath.utf8.contains(where: { $0 >= 0x80 }) {
+                        let k = FuzzyMatcher.pinyinKeys(for: parentPath)
+                        dirPyCache[e.parentIdx] = k
+                        dPy = k
+                    } else {
+                        dPy = (full: "", initials: "")
+                        dirPyCache[e.parentIdx] = dPy
+                    }
+
+                    let hasNonASCII = (e.flags & UInt8(YFL4_FLAG_NON_ASCII)) != 0
+                    let py: (full: String, initials: String) = hasNonASCII ? FuzzyMatcher.pinyinKeys(for: name) : (full: "", initials: "")
+                    guard let s = FuzzyMatcher.score(
+                        prepared: preparedQuery,
+                        name: name,
+                        path: fullPath,
+                        pinyinFull: py.full,
+                        pinyinInitials: py.initials,
+                        pathPinyinFull: dPy.full + py.full,
+                        pathPinyinInitials: dPy.initials + py.initials
+                    ) else { continue }
+                    let isDir = (e.flags & UInt8(YFL4_FLAG_IS_DIR)) != 0
+                    let inPref = isInPreferred(fullPath)
+                    mergedByPath[fullPath] = LocalSearchHit(
+                        path: fullPath,
+                        name: name,
+                        parentPath: parentPath,
+                        isDirectory: isDir,
+                        inPreferredRoot: inPref,
+                        fromSpotlight: false,
+                        score: s
+                    )
+                }
+            }
+        }
+
+        // 2. Score tiny O(1) delta overlay entries.
+        if !overlay.addedByDir.isEmpty {
+            for (parentPath, map) in overlay.addedByDir {
+                if !showHidden && Self.isHiddenPath(parentPath) { continue }
+                let dirNeedsPy = anyASCIIAlpha && parentPath.utf8.contains(where: { $0 >= 0x80 })
+                let dPy: (full: String, initials: String) = dirNeedsPy ? FuzzyMatcher.pinyinKeys(for: parentPath) : (full: "", initials: "")
+                for (name, info) in map {
+                    if !showHidden && info.isHidden { continue }
+                    let fullPath = (parentPath == "/") ? "/\(name)" : "\(parentPath)/\(name)"
+                    let hasNonASCII = name.utf8.contains(where: { $0 >= 0x80 })
+                    let py: (full: String, initials: String) = (anyASCIIAlpha && hasNonASCII) ? FuzzyMatcher.pinyinKeys(for: name) : (full: "", initials: "")
+                    guard let s = FuzzyMatcher.score(
+                        prepared: preparedQuery,
+                        name: name,
+                        path: fullPath,
+                        pinyinFull: py.full,
+                        pinyinInitials: py.initials,
+                        pathPinyinFull: dPy.full + py.full,
+                        pathPinyinInitials: dPy.initials + py.initials
+                    ) else { continue }
+                    let inPref = isInPreferred(fullPath)
+                    mergedByPath[fullPath] = LocalSearchHit(
+                        path: fullPath,
+                        name: name,
+                        parentPath: parentPath,
+                        isDirectory: info.isDirectory,
+                        inPreferredRoot: inPref,
+                        fromSpotlight: false,
+                        score: s
+                    )
+                }
+            }
+        }
+
+        // 3. Optional macOS Spotlight fallback when cache is empty or sparse.
+        let needSpotlight = includeSpotlight && (snapshot == nil || (!indexReady && mergedByPath.count < 25) || mergedByPath.count < 15)
+        if needSpotlight {
+            let spotHits = Self.spotlightSearch(
+                query: trimmed,
+                showHidden: showHidden,
+                limit: limit,
+                allowSubsequence: mergedByPath.isEmpty
+            )
+            for h in spotHits {
+                let inPref = isInPreferred(h.path)
+                let adjusted = LocalSearchHit(
+                    path: h.path,
+                    name: h.name,
+                    parentPath: h.parentPath,
+                    isDirectory: h.isDirectory,
+                    inPreferredRoot: inPref,
+                    fromSpotlight: true,
+                    score: h.score
+                )
+                if let existing = mergedByPath[h.path] {
+                    if adjusted.score > existing.score {
+                        mergedByPath[h.path] = adjusted
+                    }
+                } else {
+                    mergedByPath[h.path] = adjusted
+                }
+            }
+        }
+
+        var sorted = Array(mergedByPath.values)
+        sorted.sort { lhs, rhs in
+            if lhs.inPreferredRoot != rhs.inPreferredRoot { return lhs.inPreferredRoot }
+            if lhs.score != rhs.score { return lhs.score > rhs.score }
+            return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+        }
+
+        let targetLimit = max(1, limit)
+        if storageURL != nil {
+            var verified: [LocalSearchHit] = []
+            verified.reserveCapacity(min(targetLimit, sorted.count))
+            for hit in sorted {
+                if Darwin.access(hit.path, F_OK) == 0 {
+                    verified.append(hit)
+                    if verified.count >= targetLimit { break }
+                }
+            }
+            return verified
+        }
+        return Array(sorted.prefix(targetLimit))
     }
 
     // MARK: - Spotlight Fallback
 
-    /// Whole-Mac search backed by macOS Spotlight (`MDQuery`).
     public static func spotlightSearch(query: String, showHidden: Bool, limit: Int = 250, allowSubsequence: Bool = true) -> [LocalSearchHit] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let preparedQuery = FuzzyMatcher.prepare(trimmed) else { return [] }
@@ -861,18 +1508,16 @@ public final class LocalSearchIndexStore: @unchecked Sendable {
         var results: [LocalSearchHit] = []
         results.reserveCapacity(min(rawHits.count, limit))
         for path in rawHits {
-            let ns = path as NSString
-            let name = ns.lastPathComponent
+            let (parent, name) = splitParentAndName(path)
             if name.isEmpty { continue }
             if !showHidden && isHiddenPath(path) { continue }
             guard let s = FuzzyMatcher.score(prepared: preparedQuery, name: name, path: path) else { continue }
             var st = stat()
             let isDir = (lstat(path, &st) == 0) && ((st.st_mode & S_IFMT) == S_IFDIR)
-            let parent = ns.deletingLastPathComponent
             results.append(LocalSearchHit(
                 path: path,
                 name: name,
-                parentPath: parent.isEmpty ? "/" : parent,
+                parentPath: parent,
                 isDirectory: isDir,
                 inPreferredRoot: false,
                 fromSpotlight: true,
@@ -926,18 +1571,199 @@ public final class LocalSearchIndexStore: @unchecked Sendable {
         }
     }
 
+    // MARK: - YFL4 Binary Builders & Merge Helpers
+
+    private static func mergeSnapshots(
+        _ snaps: [YFL4Snapshot],
+        showHidden: Bool,
+        isCompleted: Bool,
+        updatedAt: TimeInterval
+    ) -> YFL4Snapshot? {
+        guard !snaps.isEmpty else { return nil }
+        let ptrs: [UnsafePointer<UInt8>?] = snaps.map { Optional($0.rawPointer) }
+        let sizes: [Int] = snaps.map { $0.byteLength }
+        var out = YFL4RawBuffer()
+        let rc = withExtendedLifetime(snaps) {
+            ptrs.withUnsafeBufferPointer { pBuf in
+                sizes.withUnsafeBufferPointer { sBuf in
+                    yuan_yfl4_merge_blobs(
+                        pBuf.baseAddress,
+                        sBuf.baseAddress,
+                        snaps.count,
+                        showHidden ? 1 : 0,
+                        isCompleted ? 1 : 0,
+                        updatedAt,
+                        &out
+                    )
+                }
+            }
+        }
+        guard rc == 0 else {
+            yuan_yfl4_free_buffer(&out)
+            return nil
+        }
+        return YFL4Snapshot.adopt(buffer: out)
+    }
+
+    private static func compactToBuffer(
+        base: YFL4Snapshot?,
+        overlay: DeltaOverlay,
+        showHidden: Bool,
+        isCompleted: Bool,
+        updatedAt: TimeInterval
+    ) -> YFL4RawBuffer? {
+        var dirPaths: [String] = []
+        var dirIndex: [String: UInt32] = [:]
+        var entries: [YFL4Entry] = []
+        var nameArena = Data()
+
+        func internDir(_ path: String) -> UInt32 {
+            if let existing = dirIndex[path] { return existing }
+            let idx = UInt32(dirPaths.count)
+            dirPaths.append(path)
+            dirIndex[path] = idx
+            return idx
+        }
+
+        func appendEntry(parent: String, name: String, flags: UInt8) {
+            let utf8 = name.utf8
+            let nLen = utf8.count
+            guard nLen > 0 && nLen <= Int(UInt16.max) else { return }
+            guard nameArena.count + nLen < Int(UInt32.max) else { return }
+            let pIdx = internDir(parent)
+            let off = UInt32(nameArena.count)
+            nameArena.append(contentsOf: utf8)
+            entries.append(YFL4Entry(parentIdx: pIdx, nameOff: off, nameLen: UInt16(nLen), flags: flags, reserved: 0))
+        }
+
+        if let base {
+            entries.reserveCapacity(base.entryCount + 128)
+            for i in 0..<base.entryCount {
+                let e = base.entry(at: UInt32(i))
+                let parentPath = base.dirPath(at: e.parentIdx)
+                let name = base.entryName(for: e)
+                let fullPath = (parentPath == "/") ? "/\(name)" : "\(parentPath)/\(name)"
+                if overlay.isRemoved(fullPath: fullPath, parentPath: parentPath) { continue }
+                appendEntry(parent: parentPath, name: name, flags: e.flags)
+            }
+        }
+
+        for (parentPath, map) in overlay.addedByDir {
+            for (name, info) in map {
+                var flags: UInt8 = 0
+                if info.isDirectory { flags |= UInt8(YFL4_FLAG_IS_DIR) }
+                if info.isHidden { flags |= UInt8(YFL4_FLAG_IS_HIDDEN) }
+                if name.utf8.contains(where: { $0 >= 0x80 }) { flags |= UInt8(YFL4_FLAG_NON_ASCII) }
+                appendEntry(parent: parentPath, name: name, flags: flags)
+            }
+        }
+
+        return packYFL4Buffer(
+            dirPaths: dirPaths,
+            entries: entries,
+            nameArena: nameArena,
+            showHidden: showHidden,
+            isCompleted: isCompleted,
+            updatedAt: updatedAt
+        )
+    }
+
+    private static func buildSingleDirYFL4(
+        parentPath: String,
+        names: [String],
+        isDirectory: Bool,
+        showHidden: Bool,
+        isCompleted: Bool,
+        updatedAt: TimeInterval
+    ) -> YFL4Snapshot? {
+        var entries: [YFL4Entry] = []
+        entries.reserveCapacity(names.count)
+        var nameArena = Data()
+        nameArena.reserveCapacity(names.count * 16)
+        for name in names {
+            let utf8 = name.utf8
+            let nLen = utf8.count
+            guard nLen > 0 && nLen <= Int(UInt16.max) else { continue }
+            var flags: UInt8 = isDirectory ? UInt8(YFL4_FLAG_IS_DIR) : 0
+            if name.hasPrefix(".") { flags |= UInt8(YFL4_FLAG_IS_HIDDEN) }
+            if utf8.contains(where: { $0 >= 0x80 }) { flags |= UInt8(YFL4_FLAG_NON_ASCII) }
+            let off = UInt32(nameArena.count)
+            nameArena.append(contentsOf: utf8)
+            entries.append(YFL4Entry(parentIdx: 0, nameOff: off, nameLen: UInt16(nLen), flags: flags, reserved: 0))
+        }
+        guard let buf = packYFL4Buffer(
+            dirPaths: [parentPath],
+            entries: entries,
+            nameArena: nameArena,
+            showHidden: showHidden,
+            isCompleted: isCompleted,
+            updatedAt: updatedAt
+        ) else { return nil }
+        return YFL4Snapshot.adopt(buffer: buf)
+    }
+
+    private static func packYFL4Buffer(
+        dirPaths: [String],
+        entries: [YFL4Entry],
+        nameArena: Data,
+        showHidden: Bool,
+        isCompleted: Bool,
+        updatedAt: TimeInterval
+    ) -> YFL4RawBuffer? {
+        @inline(__always) func align8(_ v: Int) -> Int { (v + 7) & ~7 }
+
+        var dirOffsets: [UInt64] = []
+        dirOffsets.reserveCapacity(dirPaths.count + 1)
+        var dirArena = Data()
+        dirArena.reserveCapacity(dirPaths.count * 32)
+        for d in dirPaths {
+            dirOffsets.append(UInt64(dirArena.count))
+            dirArena.append(contentsOf: d.utf8)
+        }
+        dirOffsets.append(UInt64(dirArena.count))
+
+        let hdrSize = MemoryLayout<YFL4Header>.stride
+        let dirOffsetsOff = align8(hdrSize)
+        let dirOffsetsBytes = dirOffsets.count * MemoryLayout<UInt64>.stride
+        let dirArenaOff = align8(dirOffsetsOff + dirOffsetsBytes)
+        let entriesOff = align8(dirArenaOff + dirArena.count)
+        let entriesBytes = entries.count * MemoryLayout<YFL4Entry>.stride
+        let nameArenaOff = align8(entriesOff + entriesBytes)
+        let totalSize = align8(nameArenaOff + nameArena.count)
+
+        guard let rawMem = calloc(1, totalSize) else { return nil }
+        let bytes = rawMem.assumingMemoryBound(to: UInt8.self)
+
+        var hdr = YFL4Header()
+        hdr.magic = UInt32(YFL4_MAGIC)
+        hdr.version = UInt32(YFL4_VERSION)
+        hdr.flags = (showHidden ? UInt32(YFL4_HDR_FLAG_SHOW_HIDDEN) : 0) |
+                    (isCompleted ? UInt32(YFL4_HDR_FLAG_COMPLETED) : 0)
+        hdr.lastUpdatedAt = updatedAt
+        hdr.dirCount = UInt32(dirPaths.count)
+        hdr.entryCount = UInt32(entries.count)
+        hdr.dirOffsetsOff = UInt64(dirOffsetsOff)
+        hdr.dirArenaOff = UInt64(dirArenaOff)
+        hdr.dirArenaLen = UInt64(dirArena.count)
+        hdr.entriesOff = UInt64(entriesOff)
+        hdr.nameArenaOff = UInt64(nameArenaOff)
+        hdr.nameArenaLen = UInt64(nameArena.count)
+        hdr.totalFileSize = UInt64(totalSize)
+
+        memcpy(bytes, &hdr, hdrSize)
+        dirOffsets.withUnsafeBytes { if let p = $0.baseAddress, $0.count > 0 { memcpy(bytes.advanced(by: dirOffsetsOff), p, $0.count) } }
+        dirArena.withUnsafeBytes { if let p = $0.baseAddress, $0.count > 0 { memcpy(bytes.advanced(by: dirArenaOff), p, $0.count) } }
+        entries.withUnsafeBytes { if let p = $0.baseAddress, $0.count > 0 { memcpy(bytes.advanced(by: entriesOff), p, $0.count) } }
+        nameArena.withUnsafeBytes { if let p = $0.baseAddress, $0.count > 0 { memcpy(bytes.advanced(by: nameArenaOff), p, $0.count) } }
+
+        return YFL4RawBuffer(data: bytes, size: totalSize, dirCount: UInt32(dirPaths.count), entryCount: UInt32(entries.count), wasCancelled: 0)
+    }
+
+    // MARK: - Path Utilities
+
     private static func isHiddenPath(_ path: String) -> Bool {
         for comp in path.split(separator: "/") {
             if comp.hasPrefix(".") { return true }
-        }
-        return false
-    }
-
-    private static func shouldPruneAbsolutePath(_ path: String) -> Bool {
-        for p in prunedAbsolutePrefixes {
-            if path == p || path.hasPrefix(p + "/") {
-                return true
-            }
         }
         return false
     }
@@ -954,797 +1780,14 @@ public final class LocalSearchIndexStore: @unchecked Sendable {
         return normalizePath(url.path)
     }
 
-    // MARK: - Multi-Core Parallel Whole-Mac Crawler
-
-    private struct CrawlTier: Sendable {
-        let phase: Int
-        let roots: [String]
-        let baseProgress: Double
-        let span: Double
-        let deferUserLibrary: Bool
-        let skipUsrLocal: Bool
-    }
-
-    /// Crawls the Mac in 3 prioritized, non-overlapping tiers using parallel multi-core POSIX
-    /// `fts_open(..., FTS_COMFOLLOW | FTS_PHYSICAL | FTS_NOSTAT | FTS_NOCHDIR)`.
-    /// When `isSilentRefresh` is true and an existing index is loaded, results are built in a staging
-    /// buffer and atomically swapped in on completion so live search never flickers empty.
-    public func buildWholeMacIndex(
-        priorityRoot: String?,
-        showHidden: Bool,
-        customRoots: [String]? = nil,
-        resume: Bool = true,
-        isSilentRefresh: Bool = false,
-        maxEntries: Int = 25_000_000,
-        isCancelled: @escaping @Sendable () -> Bool,
-        onProgress: @escaping @Sendable (LocalCrawlProgress) -> Void
-    ) {
-        let useStaging = isSilentRefresh && !resume
-        if !resume && !useStaging {
-            clear()
+    private static func splitParentAndName(_ normPath: String) -> (parent: String, name: String) {
+        guard let slash = normPath.lastIndex(of: "/") else {
+            return ("/", normPath)
         }
-
-        let stagingLock = NSLock()
-        var stagingState = IndexState()
-        stagingState.lastShowHidden = showHidden
-
-        let existingSubtrees: Set<String>
-        let existingRoots: Set<String>
-        let partialDirIndices: Set<Int32>
-        var existingNamesByDir: [Int32: Set<String>] = [:]
-
-        if useStaging {
-            existingSubtrees = []
-            existingRoots = []
-            partialDirIndices = []
-        } else {
-            lock.lock()
-            state.lastShowHidden = showHidden
-            state.isCompleted = false
-            existingSubtrees = state.completedSubtrees
-            existingRoots = state.completedRoots
-            partialDirIndices = Set(state.dirIndexByPath.values)
-            if !partialDirIndices.isEmpty && !state.entries.isEmpty {
-                for e in state.entries where !state.completedSubtrees.contains(state.dirPaths[Int(e.parentIndex)]) {
-                    existingNamesByDir[e.parentIndex, default: []].insert(e.name)
-                }
-            }
-            lock.unlock()
+        let name = String(normPath[normPath.index(after: slash)...])
+        if slash == normPath.startIndex {
+            return ("/", name)
         }
-
-        let fm = FileManager.default
-        let normPriority: String? = priorityRoot.map(Self.canonicalRootPath)
-        let phases = Self.buildCrawlTiers(priorityRoot: normPriority, customRoots: customRoots, showHidden: showHidden, fm: fm)
-
-        let stateLock = useStaging ? stagingLock : self.lock
-        var totalCount = useStaging ? 0 : self.entryCount
-        var lastReportTime = CFAbsoluteTimeGetCurrent()
-        var lastReportedCount = totalCount
-        let hitCapLock = NSLock()
-        var hitCap = false
-        var completedSubtreesCache = existingSubtrees
-        var completedRootsCache = existingRoots
-        let namesDedupLock = NSLock()
-        var crawlSeenNamesByDir: [Int32: Set<String>] = [:]
-        // Track directories already crawled in this pass so overlapping Phase 1/2/3 roots NEVER duplicate.
-        var globalStartedDirs = existingSubtrees
-
-        func flushBatch(
-            items: [(parentPath: String, name: String, flags: UInt8)],
-            doneDirs: [String],
-            phase: Int,
-            currentPath: String,
-            progress: Double,
-            forceReport: Bool
-        ) {
-            if !items.isEmpty || !doneDirs.isEmpty {
-                stateLock.lock()
-                if useStaging {
-                    namesDedupLock.lock()
-                    applyBatch(items: items, doneDirs: doneDirs, to: &stagingState, partialDirIndices: [], existingNamesByDir: &crawlSeenNamesByDir)
-                    namesDedupLock.unlock()
-                    totalCount = stagingState.entries.count
-                } else {
-                    namesDedupLock.lock()
-                    applyBatch(items: items, doneDirs: doneDirs, to: &self.state, partialDirIndices: partialDirIndices, existingNamesByDir: &existingNamesByDir)
-                    namesDedupLock.unlock()
-                    totalCount = self.state.entries.count
-                }
-                stateLock.unlock()
-                if !doneDirs.isEmpty {
-                    hitCapLock.lock()
-                    for d in doneDirs {
-                        completedSubtreesCache.insert(d)
-                        globalStartedDirs.insert(d)
-                    }
-                    hitCapLock.unlock()
-                }
-            }
-
-            if !useStaging {
-                let now = CFAbsoluteTimeGetCurrent()
-                if forceReport || now - lastReportTime >= 0.14 || totalCount - lastReportedCount >= 18_000 {
-                    lastReportTime = now
-                    lastReportedCount = totalCount
-                    onProgress(LocalCrawlProgress(
-                        phase: phase,
-                        scannedCount: totalCount,
-                        progress: min(0.98, max(0.02, progress)),
-                        currentPath: currentPath,
-                        isCompleted: false
-                    ))
-                }
-            }
-        }
-
-        func applyBatch(
-            items: [(parentPath: String, name: String, flags: UInt8)],
-            doneDirs: [String],
-            to target: inout IndexState,
-            partialDirIndices: Set<Int32>,
-            existingNamesByDir: inout [Int32: Set<String>]
-        ) {
-            if !items.isEmpty {
-                target.entries.reserveCapacity(target.entries.count + items.count)
-                for item in items {
-                    let pIdx = internDirLocked(item.parentPath, in: &target)
-                    // Enforce strict per-(parentIndex, name) deduplication across all tiers/workers.
-                    if existingNamesByDir[pIdx] == nil && !partialDirIndices.contains(pIdx) {
-                        existingNamesByDir[pIdx] = Set<String>()
-                    }
-                    if var seen = existingNamesByDir[pIdx] {
-                        if !seen.insert(item.name).inserted { continue }
-                        existingNamesByDir[pIdx] = seen
-                    } else {
-                        existingNamesByDir[pIdx] = [item.name]
-                    }
-                    target.entries.append(CompactLocalEntry(parentIndex: pIdx, name: item.name, flags: item.flags))
-                }
-                target.hasPartialIndex = !target.entries.isEmpty
-            }
-            for dir in doneDirs {
-                target.completedSubtrees.insert(dir)
-                if let idx = target.dirIndexByPath[dir] {
-                    existingNamesByDir.removeValue(forKey: idx)
-                }
-            }
-        }
-
-        let workerPool = DispatchQueue(label: "com.yuanftp.localindex.workers", qos: .utility, attributes: .concurrent)
-
-        for tier in phases {
-            if isCancelled() { break }
-            hitCapLock.lock(); let cappedNow = hitCap; hitCapLock.unlock()
-            if cappedNow { break }
-
-            let pendingRoots = tier.roots.filter { root in
-                if root == "/" { return false }
-                if completedRootsCache.contains("\(tier.phase)|\(root)") { return false }
-                hitCapLock.lock()
-                let alreadyDone = completedSubtreesCache.contains(root)
-                hitCapLock.unlock()
-                return !alreadyDone
-            }
-            guard !pendingRoots.isEmpty else { continue }
-
-            let finishedRootsLock = NSLock()
-            var finishedRootCount = 0
-            let totalRoots = pendingRoots.count
-            let workers = min(8, totalRoots)
-            var nextRootIdx = 0
-
-            let group = DispatchGroup()
-            for _ in 0..<workers {
-                group.enter()
-                workerPool.async {
-                    defer { group.leave() }
-                    while !isCancelled() {
-                        hitCapLock.lock(); let stopCap = hitCap; hitCapLock.unlock()
-                        if stopCap { break }
-
-                        finishedRootsLock.lock()
-                        guard nextRootIdx < pendingRoots.count else {
-                            finishedRootsLock.unlock()
-                            break
-                        }
-                        let rootPath = pendingRoots[nextRootIdx]
-                        nextRootIdx += 1
-                        finishedRootsLock.unlock()
-
-                        hitCapLock.lock()
-                        let snapshotSkip = completedSubtreesCache
-                        let skipSelf = globalStartedDirs.contains(rootPath)
-                        hitCapLock.unlock()
-                        if skipSelf {
-                            finishedRootsLock.lock()
-                            finishedRootCount += 1
-                            finishedRootsLock.unlock()
-                            continue
-                        }
-
-                        let rootKey = "\(tier.phase)|\(rootPath)"
-                        let clean = Self.crawlSingleRoot(
-                            rootPath: rootPath,
-                            showHidden: showHidden,
-                            deferUserLibrary: tier.deferUserLibrary,
-                            skipUsrLocal: tier.skipUsrLocal,
-                            skipSubtrees: snapshotSkip,
-                            maxLocalEntries: max(1_000, maxEntries - totalCount),
-                            isCancelled: isCancelled,
-                            onBatch: { items, doneDirs in
-                                finishedRootsLock.lock()
-                                let prog = tier.baseProgress + tier.span * (Double(finishedRootCount) + 0.5) / Double(max(1, totalRoots))
-                                finishedRootsLock.unlock()
-                                flushBatch(items: items, doneDirs: doneDirs, phase: tier.phase, currentPath: rootPath, progress: prog, forceReport: false)
-                                if totalCount >= maxEntries {
-                                    hitCapLock.lock(); hitCap = true; hitCapLock.unlock()
-                                }
-                            }
-                        )
-
-                        finishedRootsLock.lock()
-                        finishedRootCount += 1
-                        let doneProg = tier.baseProgress + tier.span * Double(finishedRootCount) / Double(max(1, totalRoots))
-                        if clean && !isCancelled() {
-                            completedRootsCache.insert(rootKey)
-                        }
-                        finishedRootsLock.unlock()
-
-                        if clean && !isCancelled() {
-                            stateLock.lock()
-                            if useStaging {
-                                stagingState.completedRoots.insert(rootKey)
-                            } else {
-                                self.state.completedRoots.insert(rootKey)
-                            }
-                            stateLock.unlock()
-                        }
-                        flushBatch(items: [], doneDirs: [], phase: tier.phase, currentPath: rootPath, progress: doneProg, forceReport: true)
-                    }
-                }
-            }
-            group.wait()
-        }
-
-        let cancelled = isCancelled()
-        hitCapLock.lock(); let cappedFinal = hitCap; hitCapLock.unlock()
-        let completed = !cancelled && !cappedFinal
-
-        let finalCount: Int
-        if useStaging {
-            if completed {
-                stagingState.isCompleted = true
-                stagingState.hasPartialIndex = !stagingState.entries.isEmpty
-                stagingState.updatedAt = Date().timeIntervalSince1970
-                lock.lock()
-                state = stagingState
-                finalCount = state.entries.count
-                lock.unlock()
-                saveToDiskAsync()
-            } else {
-                lock.lock()
-                finalCount = state.entries.count
-                lock.unlock()
-            }
-        } else {
-            lock.lock()
-            state.isCompleted = completed
-            state.updatedAt = Date().timeIntervalSince1970
-            finalCount = state.entries.count
-            lock.unlock()
-            if finalCount > 0 {
-                saveToDiskAsync()
-            }
-        }
-
-        onProgress(LocalCrawlProgress(
-            phase: completed ? 0 : 3,
-            scannedCount: finalCount,
-            progress: completed ? 1.0 : min(0.98, 0.95),
-            currentPath: "",
-            isCompleted: completed
-        ))
-    }
-
-    private static func buildCrawlTiers(
-        priorityRoot: String?,
-        customRoots: [String]?,
-        showHidden: Bool,
-        fm: FileManager
-    ) -> [CrawlTier] {
-        if let customRoots {
-            var p: [CrawlTier] = []
-            if let priorityRoot, fm.fileExists(atPath: priorityRoot) {
-                p.append(CrawlTier(phase: 1, roots: [priorityRoot], baseProgress: 0.02, span: 0.28, deferUserLibrary: false, skipUsrLocal: false))
-            }
-            let existing = customRoots
-                .map { normalizePath(URL(fileURLWithPath: $0).standardizedFileURL.path) }
-                .filter { fm.fileExists(atPath: $0) }
-            p.append(CrawlTier(phase: 2, roots: existing, baseProgress: 0.30, span: 0.68, deferUserLibrary: false, skipUsrLocal: false))
-            return p
-        }
-
-        var p: [CrawlTier] = []
-        if let priorityRoot, priorityRoot != "/", fm.fileExists(atPath: priorityRoot), !shouldPruneAbsolutePath(priorityRoot) {
-            let expandedPriority = expandRootForParallelCrawl(priorityRoot, showHidden: showHidden, fm: fm)
-            p.append(CrawlTier(phase: 1, roots: expandedPriority, baseProgress: 0.02, span: 0.24, deferUserLibrary: true, skipUsrLocal: false))
-        }
-
-        var p2Roots: [String] = []
-        // Expand /Users/<user> into top-level folders so Desktop/Downloads/Documents/Projects crawl in parallel.
-        if let users = try? fm.contentsOfDirectory(atPath: "/Users") {
-            for user in users.sorted() where !user.hasPrefix(".") {
-                let home = "/Users/\(user)"
-                if let children = try? fm.contentsOfDirectory(atPath: home) {
-                    for child in children.sorted() {
-                        if child == "Library" || child == ".Trash" { continue }
-                        if !showHidden && child.hasPrefix(".") { continue }
-                        let full = "\(home)/\(child)"
-                        if fm.fileExists(atPath: full) {
-                            p2Roots.append(full)
-                        }
-                    }
-                } else if fm.fileExists(atPath: home) {
-                    p2Roots.append(home)
-                }
-            }
-        }
-        for fixed in ["/Applications", "/System/Applications", "/Volumes", "/opt", "/usr/local", "/private/tmp", "/private/etc"] {
-            if fm.fileExists(atPath: fixed) {
-                p2Roots.append(fixed)
-            }
-        }
-        if let topItems = try? fm.contentsOfDirectory(atPath: "/") {
-            for name in topItems.sorted() {
-                if name.hasPrefix(".") || reservedTopLevelNames.contains(name) { continue }
-                let candidate = "/\(name)"
-                var st = stat()
-                if lstat(candidate, &st) == 0 && (st.st_mode & S_IFMT) == S_IFDIR {
-                    p2Roots.append(candidate)
-                }
-            }
-        }
-        p.append(CrawlTier(phase: 2, roots: p2Roots, baseProgress: 0.26, span: 0.52, deferUserLibrary: true, skipUsrLocal: false))
-
-        var p3Roots: [String] = []
-        if let users = try? fm.contentsOfDirectory(atPath: "/Users") {
-            for user in users.sorted() where !user.hasPrefix(".") {
-                let lib = "/Users/\(user)/Library"
-                if fm.fileExists(atPath: lib) {
-                    p3Roots.append(lib)
-                }
-            }
-        }
-        for sysRoot in ["/Library", "/private/var", "/usr", "/bin", "/sbin"] {
-            if fm.fileExists(atPath: sysRoot) && !shouldPruneAbsolutePath(sysRoot) {
-                p3Roots.append(sysRoot)
-            }
-        }
-        p.append(CrawlTier(phase: 3, roots: p3Roots, baseProgress: 0.78, span: 0.20, deferUserLibrary: false, skipUsrLocal: true))
-        return p
-    }
-
-    private static func expandRootForParallelCrawl(_ rootPath: String, showHidden: Bool, fm: FileManager) -> [String] {
-        if rootPath == "/Users" {
-            var expanded: [String] = []
-            if let users = try? fm.contentsOfDirectory(atPath: "/Users") {
-                for user in users.sorted() where !user.hasPrefix(".") {
-                    let home = "/Users/\(user)"
-                    if let children = try? fm.contentsOfDirectory(atPath: home) {
-                        for child in children.sorted() {
-                            if child == "Library" || child == ".Trash" { continue }
-                            if !showHidden && child.hasPrefix(".") { continue }
-                            let full = "\(home)/\(child)"
-                            if fm.fileExists(atPath: full) { expanded.append(full) }
-                        }
-                    } else {
-                        expanded.append(home)
-                    }
-                }
-            }
-            return expanded.isEmpty ? [rootPath] : expanded
-        }
-        let parts = rootPath.split(separator: "/")
-        if parts.count == 2 && parts[0] == "Users" {
-            var expanded: [String] = []
-            if let children = try? fm.contentsOfDirectory(atPath: rootPath) {
-                for child in children.sorted() {
-                    if child == "Library" || child == ".Trash" { continue }
-                    if !showHidden && child.hasPrefix(".") { continue }
-                    let full = "\(rootPath)/\(child)"
-                    if fm.fileExists(atPath: full) { expanded.append(full) }
-                }
-            }
-            return expanded.isEmpty ? [rootPath] : expanded
-        }
-        return [rootPath]
-    }
-
-    @discardableResult
-    private static func crawlSingleRoot(
-        rootPath: String,
-        showHidden: Bool,
-        deferUserLibrary: Bool,
-        skipUsrLocal: Bool,
-        skipSubtrees: Set<String>,
-        maxLocalEntries: Int,
-        isCancelled: @escaping @Sendable () -> Bool,
-        onBatch: @escaping ([(parentPath: String, name: String, flags: UInt8)], [String]) -> Void
-    ) -> Bool {
-        if shouldPruneAbsolutePath(rootPath) { return true }
-        guard let cRoot = strdup(rootPath) else { return true }
-        var argv: [UnsafeMutablePointer<CChar>?] = [cRoot, nil]
-        let fts = argv.withUnsafeMutableBufferPointer { buf in
-            fts_open(buf.baseAddress, FTS_COMFOLLOW | FTS_PHYSICAL | FTS_NOSTAT | FTS_NOCHDIR, nil)
-        }
-        free(cRoot)
-        guard let fts else { return true }
-        defer { fts_close(fts) }
-
-        var batch: [(parentPath: String, name: String, flags: UInt8)] = []
-        batch.reserveCapacity(12_000)
-        var doneDirs: [String] = []
-        doneDirs.reserveCapacity(1024)
-        var skippedThisRoot = Set<String>()
-        var localAdded = 0
-        var finishedCleanly = true
-
-        while let entPtr = fts_read(fts) {
-            if isCancelled() {
-                finishedCleanly = false
-                if !batch.isEmpty || !doneDirs.isEmpty {
-                    onBatch(batch, doneDirs)
-                }
-                return false
-            }
-            let info = Int32(entPtr.pointee.fts_info)
-            guard let cPath = entPtr.pointee.fts_path else { continue }
-            let normPath = normalizePath(String(cString: cPath))
-
-            if info == FTS_DP {
-                if !skippedThisRoot.contains(normPath) &&
-                    normPath != "/" &&
-                    !(deferUserLibrary && normPath.hasPrefix("/Users/") && (normPath as NSString).lastPathComponent == "Library" && ((normPath as NSString).deletingLastPathComponent as NSString).deletingLastPathComponent == "/Users") &&
-                    !(skipUsrLocal && normPath == "/usr") {
-                    doneDirs.append(normPath)
-                }
-                continue
-            }
-            if info == FTS_DC || info == FTS_DNR || info == FTS_ERR { continue }
-
-            let ns = normPath as NSString
-            let name = ns.lastPathComponent
-            if name.isEmpty || normPath == "/" { continue }
-
-            let isDir = (info == FTS_D)
-            if !showHidden && name.hasPrefix(".") {
-                if isDir {
-                    skippedThisRoot.insert(normPath)
-                    fts_set(fts, entPtr, FTS_SKIP)
-                }
-                continue
-            }
-
-            if isDir {
-                if skipSubtrees.contains(normPath) || shouldPruneAbsolutePath(normPath) || globalSkipDirNames.contains(name) {
-                    skippedThisRoot.insert(normPath)
-                    fts_set(fts, entPtr, FTS_SKIP)
-                    continue
-                }
-                if skipUsrLocal && normPath == "/usr/local" {
-                    skippedThisRoot.insert(normPath)
-                    fts_set(fts, entPtr, FTS_SKIP)
-                    continue
-                }
-                if deferUserLibrary && name == "Library" {
-                    let parent = ns.deletingLastPathComponent
-                    if (parent as NSString).deletingLastPathComponent == "/Users" {
-                        skippedThisRoot.insert(normPath)
-                        fts_set(fts, entPtr, FTS_SKIP)
-                        continue
-                    }
-                }
-                if normPath.contains("/Library/") {
-                    if librarySkipDirNames.contains(name)
-                        || normPath.hasSuffix("/Library/Application Support/MobileSync")
-                        || normPath.hasSuffix("/Library/Application Support/AddressBook")
-                        || normPath.hasSuffix("/Library/Application Support/CallHistoryDB")
-                        || normPath.hasSuffix("/Library/Application Support/CallHistoryTransactions") {
-                        skippedThisRoot.insert(normPath)
-                        fts_set(fts, entPtr, FTS_SKIP)
-                        continue
-                    }
-                }
-            }
-
-            let parent = ns.deletingLastPathComponent
-            let parentPath = parent.isEmpty ? "/" : parent
-            var flags: UInt8 = isDir ? flagIsDirectory : 0
-            if name.utf8.contains(where: { $0 >= 0x80 }) {
-                flags |= flagHasNonASCII
-            }
-            batch.append((parentPath, name, flags))
-            localAdded += 1
-
-            if isDir {
-                let ext = ns.pathExtension.lowercased()
-                if !ext.isEmpty && bundleExtensionsToStopAt.contains(ext) {
-                    skippedThisRoot.insert(normPath)
-                    doneDirs.append(normPath)
-                    fts_set(fts, entPtr, FTS_SKIP)
-                }
-            }
-
-            if batch.count >= 12_000 {
-                onBatch(batch, doneDirs)
-                batch.removeAll(keepingCapacity: true)
-                doneDirs.removeAll(keepingCapacity: true)
-            }
-            if localAdded >= maxLocalEntries {
-                finishedCleanly = false
-                break
-            }
-        }
-
-        if !batch.isEmpty || !doneDirs.isEmpty {
-            onBatch(batch, doneDirs)
-        }
-        return finishedCleanly
-    }
-
-    // MARK: - Search (Lazy Pinyin + Zero-Stall Spotlight Fallback + Existence Guard)
-
-    public func search(
-        query: String,
-        preferredRoot: String?,
-        showHidden: Bool,
-        includeSpotlight: Bool = true,
-        limit: Int = 250
-    ) -> [LocalSearchHit] {
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let preparedQuery = FuzzyMatcher.prepare(trimmed) else { return [] }
-
-        let normPref: String?
-        let prefPrefix: String?
-        let resolvedPref: String?
-        let resolvedPrefPrefix: String?
-        if let preferredRoot {
-            let p = Self.normalizePath(URL(fileURLWithPath: preferredRoot).standardizedFileURL.path)
-            normPref = p
-            prefPrefix = (p == "/") ? "/" : p + "/"
-            let rp = Self.canonicalRootPath(preferredRoot)
-            resolvedPref = rp
-            resolvedPrefPrefix = (rp == "/") ? "/" : rp + "/"
-        } else {
-            normPref = nil
-            prefPrefix = nil
-            resolvedPref = nil
-            resolvedPrefPrefix = nil
-        }
-
-        func isInPreferred(_ path: String) -> Bool {
-            if let normPref, let prefPrefix, path == normPref || path.hasPrefix(prefPrefix) { return true }
-            if let resolvedPref, let resolvedPrefPrefix, path == resolvedPref || path.hasPrefix(resolvedPrefPrefix) { return true }
-            return false
-        }
-
-        lock.lock()
-        let entrySnapshot = state.entries
-        let dirSnapshot = state.dirPaths
-        let indexReady = state.isCompleted
-        var dirPySnapshot = state.dirPinyin
-        lock.unlock()
-
-        let queryLower = trimmed.lowercased()
-        let tokens = queryLower.split(whereSeparator: { $0.isWhitespace }).map(String.init)
-        let tokenBytes: [[UInt8]] = tokens.map { Array($0.utf8) }
-        let isSingleToken = (tokens.count == 1)
-        let singleNeedle = isSingleToken ? tokens[0] : ""
-        let singleNeedleBytes = isSingleToken ? tokenBytes[0] : []
-        let queryHasASCIIAlnum = queryLower.utf8.contains { ($0 >= 0x30 && $0 <= 0x39) || ($0 >= 0x61 && $0 <= 0x7A) }
-
-        var mergedByPath: [String: LocalSearchHit] = [:]
-        var newlyComputedDirPy: [Int: (full: String, initials: String)] = [:]
-
-        for e in entrySnapshot {
-            if !showHidden && e.name.hasPrefix(".") { continue }
-            let pIdx = Int(e.parentIndex)
-            guard pIdx >= 0 && pIdx < dirSnapshot.count else { continue }
-            let parentPath = dirSnapshot[pIdx]
-            let hasNonASCII = (e.flags & Self.flagHasNonASCII) != 0
-
-            // Zero-allocation UTF-8 ASCII-folded substring check (~250x faster than ICU localizedCaseInsensitiveContains).
-            let directNameHit: Bool
-            let directPathHit: Bool
-            if isSingleToken {
-                directNameHit = Self.utf8ASCIIFoldedContains(haystack: e.name, needleLowerBytes: singleNeedleBytes)
-                directPathHit = !directNameHit && Self.utf8ASCIIFoldedContains(haystack: parentPath, needleLowerBytes: singleNeedleBytes)
-            } else {
-                directNameHit = tokenBytes.allSatisfy { Self.utf8ASCIIFoldedContains(haystack: e.name, needleLowerBytes: $0) }
-                directPathHit = !directNameHit && tokenBytes.allSatisfy {
-                    Self.utf8ASCIIFoldedContains(haystack: e.name, needleLowerBytes: $0) ||
-                    Self.utf8ASCIIFoldedContains(haystack: parentPath, needleLowerBytes: $0)
-                }
-            }
-
-            var computedScore: Int?
-            if directNameHit || directPathHit {
-                let fullPath = (parentPath == "/") ? "/\(e.name)" : "\(parentPath)/\(e.name)"
-                computedScore = FuzzyMatcher.score(prepared: preparedQuery, name: e.name, path: fullPath)
-            } else if queryHasASCIIAlnum {
-                // Only invoke CoreFoundation Pinyin transform when query is ASCII & entry/dir has non-ASCII.
-                let dirNeedsPy = parentPath.utf8.contains(where: { $0 >= 0x80 })
-                guard hasNonASCII || dirNeedsPy else {
-                    if isSingleToken && singleNeedle.count >= 2 {
-                        let lname = e.name.lowercased()
-                        if !Self.containsSubsequence(singleNeedle, in: lname) { continue }
-                        let fullPath = (parentPath == "/") ? "/\(e.name)" : "\(parentPath)/\(e.name)"
-                        computedScore = FuzzyMatcher.score(prepared: preparedQuery, name: e.name, path: fullPath)
-                    } else {
-                        continue
-                    }
-                    if let s = computedScore {
-                        let fullPath = (parentPath == "/") ? "/\(e.name)" : "\(parentPath)/\(e.name)"
-                        let isDir = (e.flags & Self.flagIsDirectory) != 0
-                        let inPref = isInPreferred(fullPath)
-                        mergedByPath[fullPath] = LocalSearchHit(
-                            path: fullPath, name: e.name, parentPath: parentPath,
-                            isDirectory: isDir, inPreferredRoot: inPref, fromSpotlight: false, score: s
-                        )
-                    }
-                    continue
-                }
-
-                let dPy: (full: String, initials: String)
-                if !dirNeedsPy {
-                    dPy = ("", "")
-                } else if pIdx < dirPySnapshot.count, let cached = dirPySnapshot[pIdx] {
-                    dPy = cached
-                } else {
-                    let k = FuzzyMatcher.pinyinKeys(for: parentPath)
-                    if pIdx < dirPySnapshot.count {
-                        dirPySnapshot[pIdx] = k
-                        newlyComputedDirPy[pIdx] = k
-                    }
-                    dPy = k
-                }
-
-                let py: (full: String, initials: String) = hasNonASCII ? FuzzyMatcher.pinyinKeys(for: e.name) : ("", "")
-                let fullPath = (parentPath == "/") ? "/\(e.name)" : "\(parentPath)/\(e.name)"
-                computedScore = FuzzyMatcher.score(
-                    prepared: preparedQuery,
-                    name: e.name,
-                    path: fullPath,
-                    pinyinFull: py.full,
-                    pinyinInitials: py.initials,
-                    pathPinyinFull: dPy.full + py.full,
-                    pathPinyinInitials: dPy.initials + py.initials
-                )
-            } else {
-                continue
-            }
-
-            if let s = computedScore {
-                let fullPath = (parentPath == "/") ? "/\(e.name)" : "\(parentPath)/\(e.name)"
-                let isDir = (e.flags & Self.flagIsDirectory) != 0
-                let inPref = isInPreferred(fullPath)
-                if let existing = mergedByPath[fullPath] {
-                    if s > existing.score || (inPref && !existing.inPreferredRoot) {
-                        mergedByPath[fullPath] = LocalSearchHit(
-                            path: fullPath, name: e.name, parentPath: parentPath,
-                            isDirectory: isDir, inPreferredRoot: inPref, fromSpotlight: false, score: max(s, existing.score)
-                        )
-                    }
-                } else {
-                    mergedByPath[fullPath] = LocalSearchHit(
-                        path: fullPath, name: e.name, parentPath: parentPath,
-                        isDirectory: isDir, inPreferredRoot: inPref, fromSpotlight: false, score: s
-                    )
-                }
-            }
-        }
-
-        if !newlyComputedDirPy.isEmpty {
-            lock.lock()
-            for (idx, val) in newlyComputedDirPy where idx < state.dirPinyin.count {
-                state.dirPinyin[idx] = val
-            }
-            lock.unlock()
-        }
-
-        // Only stall on synchronous Spotlight IPC when local index is empty or sparse.
-        let needSpotlight = includeSpotlight && (entrySnapshot.isEmpty || (!indexReady && mergedByPath.count < 25) || mergedByPath.count < 15)
-        if needSpotlight {
-            let spotHits = Self.spotlightSearch(
-                query: trimmed,
-                showHidden: showHidden,
-                limit: limit,
-                allowSubsequence: mergedByPath.isEmpty
-            )
-            for h in spotHits {
-                let inPref = isInPreferred(h.path)
-                let adjusted = LocalSearchHit(
-                    path: h.path, name: h.name, parentPath: h.parentPath,
-                    isDirectory: h.isDirectory, inPreferredRoot: inPref, fromSpotlight: true, score: h.score
-                )
-                if let existing = mergedByPath[h.path] {
-                    if adjusted.score > existing.score {
-                        mergedByPath[h.path] = adjusted
-                    }
-                } else {
-                    mergedByPath[h.path] = adjusted
-                }
-            }
-        }
-
-        var sorted = Array(mergedByPath.values)
-        sorted.sort { lhs, rhs in
-            if lhs.inPreferredRoot != rhs.inPreferredRoot { return lhs.inPreferredRoot }
-            if lhs.score != rhs.score { return lhs.score > rhs.score }
-            return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
-        }
-
-        // Guard against deleted files slipping into top results between FSEvents batches (<0.2ms)
-        // when backed by a real disk index.
-        let targetLimit = max(1, limit)
-        if storageURL != nil {
-            var verified: [LocalSearchHit] = []
-            verified.reserveCapacity(min(targetLimit, sorted.count))
-            for hit in sorted {
-                if Darwin.access(hit.path, F_OK) == 0 {
-                    verified.append(hit)
-                    if verified.count >= targetLimit { break }
-                }
-            }
-            return verified
-        }
-        return Array(sorted.prefix(targetLimit))
-    }
-
-    private static func utf8ASCIIFoldedContains(haystack: String, needleLowerBytes: [UInt8]) -> Bool {
-        let nCount = needleLowerBytes.count
-        if nCount == 0 { return true }
-        var hay = haystack
-        return hay.withUTF8 { hBuf in
-            let hCount = hBuf.count
-            if nCount > hCount { return false }
-            let firstNeedle = needleLowerBytes[0]
-            let limit = hCount - nCount
-            var i = 0
-            while i <= limit {
-                var hb = hBuf[i]
-                if hb >= 0x41 && hb <= 0x5A { hb &+= 0x20 }
-                if hb == firstNeedle {
-                    var matched = true
-                    var j = 1
-                    while j < nCount {
-                        var b = hBuf[i &+ j]
-                        if b >= 0x41 && b <= 0x5A { b &+= 0x20 }
-                        if b != needleLowerBytes[j] {
-                            matched = false
-                            break
-                        }
-                        j &+= 1
-                    }
-                    if matched { return true }
-                }
-                i &+= 1
-            }
-            return false
-        }
-    }
-
-    private static func containsSubsequence(_ needle: String, in haystack: String) -> Bool {
-        var ni = needle.utf8.startIndex
-        var hi = haystack.utf8.startIndex
-        let nEnd = needle.utf8.endIndex
-        let hEnd = haystack.utf8.endIndex
-        while ni < nEnd && hi < hEnd {
-            if needle.utf8[ni] == haystack.utf8[hi] {
-                ni = needle.utf8.index(after: ni)
-            }
-            hi = haystack.utf8.index(after: hi)
-        }
-        return ni == nEnd
+        return (String(normPath[..<slash]), name)
     }
 }

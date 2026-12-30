@@ -296,6 +296,7 @@ final class WorkspaceViewModel: ObservableObject {
     private var userStoppedLocalIndex = false
     private var localSizeTasks: [UUID: Task<Void, Never>] = [:]
     private var autoIndexSettingCancellable: AnyCancellable?
+    private var localAutoIndexSettingCancellable: AnyCancellable?
     private var indexConcurrencySettingCancellable: AnyCancellable?
     private var globalLocalSearchTask: Task<Void, Never>?
     private var profilesObserver: NSObjectProtocol?
@@ -442,14 +443,25 @@ final class WorkspaceViewModel: ObservableObject {
                     for pane in self.remotePanes where pane.isConnected && pane.canListDirectory && !pane.isBuildingRemoteIndex && !pane.remoteIndexCompleted {
                         pane.startAutoIndexingFromSettingToggle()
                     }
-                    if !self.isBuildingLocalIndex && !self.userStoppedLocalIndex &&
-                        (!self.localSearchIndexStore.isCompleted || !self.localSearchIndexStore.matchesShowHidden(self.settings.showHiddenLocalFiles)) {
-                        self.startWholeMacLocalIndex(priorityRoot: self.primaryLocalDirectoryURL.standardizedFileURL.path, resume: true)
-                    }
                 } else {
                     for pane in self.remotePanes where pane.isAutoBackgroundIndexing {
                         Task { await pane.pauseAutoBackgroundIndexing() }
                     }
+                }
+            }
+        localAutoIndexSettingCancellable = settings.$autoBuildLocalSearchIndex
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] enabled in
+                guard let self else { return }
+                if enabled {
+                    self.userStoppedLocalIndex = false
+                    if !self.isBuildingLocalIndex &&
+                        (!self.localSearchIndexStore.isCompleted || !self.localSearchIndexStore.matchesShowHidden(self.settings.showHiddenLocalFiles)) {
+                        self.startWholeMacLocalIndex(priorityRoot: self.primaryLocalDirectoryURL.standardizedFileURL.path, resume: true)
+                    }
+                } else if self.isBuildingLocalIndex {
+                    self.stopLocalIndexing()
                 }
             }
         indexConcurrencySettingCancellable = Publishers.CombineLatest(
@@ -526,7 +538,7 @@ final class WorkspaceViewModel: ObservableObject {
             watchLocalPaneDirectory(id: pane.id, url: pane.directoryURL)
         }
 
-        // Load binary disk cache in the background; silently refresh if already warm.
+        // Load zero-copy mmap binary cache immediately (<1 ms); only auto-crawl if the dedicated toggle is ON.
         Task { [weak self] in
             let loaded = await Task.detached(priority: .userInitiated) {
                 store.loadFromDiskIfNeeded()
@@ -538,14 +550,13 @@ final class WorkspaceViewModel: ObservableObject {
                     self.globalLocalSearchCompleted = true
                     self.globalLocalSearchProgress = 1.0
                 }
-                // Silent background refresh keeps disk cache fresh without flickering results.
-                if !self.isBuildingLocalIndex && !self.userStoppedLocalIndex {
+                if self.settings.autoBuildLocalSearchIndex && !self.isBuildingLocalIndex && !self.userStoppedLocalIndex {
                     let staleSeconds = store.lastUpdatedAt.map { Date().timeIntervalSince($0) } ?? .infinity
-                    if staleSeconds > 120 || !store.isCompleted || !store.matchesShowHidden(self.settings.showHiddenLocalFiles) {
+                    if staleSeconds > 86_400 || !store.isCompleted || !store.matchesShowHidden(self.settings.showHiddenLocalFiles) {
                         self.startWholeMacLocalIndex(priorityRoot: priorityPath, resume: false, isSilentRefresh: true)
                     }
                 }
-            } else if !self.isBuildingLocalIndex && !self.userStoppedLocalIndex {
+            } else if self.settings.autoBuildLocalSearchIndex && !self.isBuildingLocalIndex && !self.userStoppedLocalIndex {
                 self.startWholeMacLocalIndex(priorityRoot: priorityPath, resume: true, isSilentRefresh: false)
             }
         }
@@ -607,9 +618,10 @@ final class WorkspaceViewModel: ObservableObject {
         stopAllLocalPaneWatchers()
         localFSMonitor?.stop()
         localFSMonitor = nil
-        localSearchIndexStore.saveToDiskNow()
         autoIndexSettingCancellable?.cancel()
         autoIndexSettingCancellable = nil
+        localAutoIndexSettingCancellable?.cancel()
+        localAutoIndexSettingCancellable = nil
         indexConcurrencySettingCancellable?.cancel()
         indexConcurrencySettingCancellable = nil
         localRefreshCoalesceTask?.cancel()
@@ -623,6 +635,10 @@ final class WorkspaceViewModel: ObservableObject {
         localSizeTasks.removeAll()
         globalLocalSearchTask?.cancel()
         globalLocalSearchTask = nil
+        let store = localSearchIndexStore
+        await Task.detached(priority: .utility) {
+            store.flushIfDirty()
+        }.value
         if let observer = profilesObserver {
             NotificationCenter.default.removeObserver(observer)
             profilesObserver = nil
@@ -736,7 +752,8 @@ final class WorkspaceViewModel: ObservableObject {
         if !initialQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             globalLocalSearchQuery = initialQuery
         }
-        if !isBuildingLocalIndex &&
+        if settings.autoBuildLocalSearchIndex &&
+            !isBuildingLocalIndex &&
             !userStoppedLocalIndex &&
             (!localSearchIndexStore.isCompleted || !localSearchIndexStore.matchesShowHidden(settings.showHiddenLocalFiles)) {
             startWholeMacLocalIndex(priorityRoot: targetLocalPaneForGlobalSearch()?.directoryURL.standardizedFileURL.path, resume: true)
@@ -1248,13 +1265,25 @@ final class WorkspaceViewModel: ObservableObject {
         localIndexPaused = !localSearchIndexStore.isCompleted && localSearchIndexStore.hasPartialIndex
     }
 
+    func clearLocalSearchIndexCache() {
+        stopLocalIndexing()
+        localSearchIndexStore.clear(removeDiskCache: true)
+        globalLocalSearchScannedCount = 0
+        globalLocalSearchCompleted = false
+        globalLocalSearchProgress = 0.0
+        localIndexPaused = false
+        localIndexPhase = 0
+        localIndexCurrentPath = ""
+        globalLocalSearchResults = []
+    }
+
     func rebuildLocalSearchIndex() {
         userStoppedLocalIndex = false
         localIndexPaused = false
         localIndexCancelFlag.cancel()
         localIndexTask?.cancel()
         localIndexTask = nil
-        localSearchIndexStore.clear()
+        localSearchIndexStore.clear(removeDiskCache: false)
         globalLocalSearchCompleted = false
         globalLocalSearchProgress = 0.02
         globalLocalSearchScannedCount = 0
@@ -1336,7 +1365,8 @@ final class WorkspaceViewModel: ObservableObject {
                         }
                     } else {
                         let now = CFAbsoluteTimeGetCurrent()
-                        if now - lastResearchTime >= 1.2 &&
+                        if self.showLocalGlobalSearch &&
+                            now - lastResearchTime >= 1.2 &&
                             !self.globalLocalSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             lastResearchTime = now
                             self.runInstantLocalSearchOnly()
@@ -1390,8 +1420,9 @@ final class WorkspaceViewModel: ObservableObject {
             return
         }
 
-        // Kick off whole-Mac background index if not yet completed and not manually stopped.
-        if !forceRebuildCache &&
+        // Kick off whole-Mac background index only when the dedicated setting is enabled.
+        if settings.autoBuildLocalSearchIndex &&
+            !forceRebuildCache &&
             !isBuildingLocalIndex &&
             !userStoppedLocalIndex &&
             (!localSearchIndexStore.isCompleted || !localSearchIndexStore.matchesShowHidden(settings.showHiddenLocalFiles)) {

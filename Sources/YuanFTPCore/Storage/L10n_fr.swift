@@ -484,6 +484,18 @@ extension L10n {
         "settings.update.availableSubtitle": "La version actuelle v%@ est antérieure à la dernière release GitHub (affiché uniquement ici).",
         "settings.update.downloadBtn": "Télécharger le DMG",
         "settings.update.releaseNotesBtn": "Voir la release",
-        "settings.update.failed": "Échec de vérification : %@"
+        "settings.update.failed": "Échec de vérification : %@",
+
+        // Local Background Index Settings & Cache
+        "settings.section.localIndex": "Index local et cache",
+        "settings.autoBuildLocalIndex": "Construire et mettre en cache l’index local en arrière-plan",
+        "settings.autoBuildLocalIndex.hint": "Utilise getattrlistbulk en parallèle basse priorité, un cache binaire mmap sans copie (local_index_v4.bin) et FSEvents temps réel sans bloquer l’interface.",
+        "settings.localIndex.statusReady": "%d éléments en cache · %@ · Mis à jour %@",
+        "settings.localIndex.statusBuilding": "Indexation en arrière-plan · %d scannés (%d%%)",
+        "settings.localIndex.statusEmpty": "Aucun cache d’index local",
+        "settings.localIndex.buildNow": "Indexer maintenant",
+        "settings.localIndex.rebuildNow": "Reconstruire l’index",
+        "settings.localIndex.stopNow": "Arrêter",
+        "settings.localIndex.clearCache": "Vider le cache"
     ]
 }

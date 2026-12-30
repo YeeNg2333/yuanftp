@@ -484,6 +484,18 @@ extension L10n {
         "settings.update.availableSubtitle": "現在の v%@ は GitHub の最新リリースより古いです（設定画面内のみで通知）。",
         "settings.update.downloadBtn": "新版 DMG をダウンロード",
         "settings.update.releaseNotesBtn": "リリース詳細を見る",
-        "settings.update.failed": "更新確認に失敗しました：%@"
+        "settings.update.failed": "更新確認に失敗しました：%@",
+
+        // Local Background Index Settings & Cache
+        "settings.section.localIndex": "ローカルファイルインデックスとキャッシュ",
+        "settings.autoBuildLocalIndex": "バックグラウンドでローカルインデックスを自動作成・キャッシュ",
+        "settings.autoBuildLocalIndex.hint": "低優先度の並列 getattrlistbulk スキャンとゼロコピー mmap バイナリキャッシュ（local_index_v4.bin）、FSEvents 差分同期を使用し、UI やディスクを重くしません。",
+        "settings.localIndex.statusReady": "キャッシュ %d 件 · %@ · 更新 %@",
+        "settings.localIndex.statusBuilding": "バックグラウンドでインデックス作成中 · %d 件スキャン (%d%%)",
+        "settings.localIndex.statusEmpty": "ローカルインデックスキャッシュは未作成です",
+        "settings.localIndex.buildNow": "今すぐ作成",
+        "settings.localIndex.rebuildNow": "再構築",
+        "settings.localIndex.stopNow": "停止",
+        "settings.localIndex.clearCache": "キャッシュを消去"
     ]
 }

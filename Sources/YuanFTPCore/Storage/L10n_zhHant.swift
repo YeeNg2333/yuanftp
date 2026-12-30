@@ -484,6 +484,18 @@ extension L10n {
         "settings.update.availableSubtitle": "目前版本為 v%@，已落後於 GitHub 最新正式發布（僅在設定頁內提醒）。",
         "settings.update.downloadBtn": "下載新版 DMG",
         "settings.update.releaseNotesBtn": "查看 Release 詳情",
-        "settings.update.failed": "檢查更新失敗：%@"
+        "settings.update.failed": "檢查更新失敗：%@",
+
+        // Local Background Index Settings & Cache
+        "settings.section.localIndex": "本機檔案索引與快取",
+        "settings.autoBuildLocalIndex": "自動在背景建立並快取本機全磁碟檔案索引",
+        "settings.autoBuildLocalIndex.hint": "開啟後使用低優先權平行 getattrlistbulk 掃描並寫入零拷貝 mmap 二進位快取（local_index_v4.bin），結合 FSEvents 即時增量同步，不影響前景介面與磁碟回應。",
+        "settings.localIndex.statusReady": "已快取 %d 項 · %@ · 更新於 %@",
+        "settings.localIndex.statusBuilding": "正在背景建立索引 · 已掃描 %d 項 (%d%%)",
+        "settings.localIndex.statusEmpty": "尚未建立本機檔案索引快取",
+        "settings.localIndex.buildNow": "立即建立索引",
+        "settings.localIndex.rebuildNow": "重建本機索引",
+        "settings.localIndex.stopNow": "停止索引",
+        "settings.localIndex.clearCache": "清除快取"
     ]
 }

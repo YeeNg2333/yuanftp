@@ -509,6 +509,18 @@ extension L10n {
         "settings.update.availableSubtitle": "当前版本为 v%@，已落后于 GitHub 最新正式发布（仅在设置页内提醒）。",
         "settings.update.downloadBtn": "下载新版 DMG",
         "settings.update.releaseNotesBtn": "查看 Release 详情",
-        "settings.update.failed": "检查更新失败：%@"
+        "settings.update.failed": "检查更新失败：%@",
+
+        // Local Background Index Settings & Cache
+        "settings.section.localIndex": "本地文件索引与缓存",
+        "settings.autoBuildLocalIndex": "自动在后台建立并缓存本地全盘文件索引",
+        "settings.autoBuildLocalIndex.hint": "开启后使用低优先级并行 getattrlistbulk 扫描并写入零拷贝 mmap 二进制缓存（local_index_v4.bin），结合 FSEvents 实时增量同步，不占用前台界面与磁盘响应。",
+        "settings.localIndex.statusReady": "已缓存 %d 项 · %@ · 更新于 %@",
+        "settings.localIndex.statusBuilding": "正在后台建立索引 · 已扫描 %d 项 (%d%%)",
+        "settings.localIndex.statusEmpty": "尚未建立本地文件索引缓存",
+        "settings.localIndex.buildNow": "立即建立索引",
+        "settings.localIndex.rebuildNow": "重建本地索引",
+        "settings.localIndex.stopNow": "停止索引",
+        "settings.localIndex.clearCache": "清除缓存"
     ]
 }

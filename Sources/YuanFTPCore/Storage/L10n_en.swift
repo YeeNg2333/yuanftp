@@ -484,6 +484,18 @@ extension L10n {
         "settings.update.availableSubtitle": "Current version v%@ is behind the latest GitHub Release (shown in Settings only).",
         "settings.update.downloadBtn": "Download DMG",
         "settings.update.releaseNotesBtn": "View Release",
-        "settings.update.failed": "Update check failed: %@"
+        "settings.update.failed": "Update check failed: %@",
+
+        // Local Background Index Settings & Cache
+        "settings.section.localIndex": "Local File Index & Cache",
+        "settings.autoBuildLocalIndex": "Automatically build & cache local file index in background",
+        "settings.autoBuildLocalIndex.hint": "Uses low-priority parallel getattrlistbulk crawling with a zero-copy mmap binary cache (local_index_v4.bin) and real-time FSEvents delta sync without stalling the UI.",
+        "settings.localIndex.statusReady": "Cached %d items · %@ · Updated %@",
+        "settings.localIndex.statusBuilding": "Indexing in background · %d items scanned (%d%%)",
+        "settings.localIndex.statusEmpty": "No local file index cache yet",
+        "settings.localIndex.buildNow": "Build Index Now",
+        "settings.localIndex.rebuildNow": "Rebuild Local Index",
+        "settings.localIndex.stopNow": "Stop Indexing",
+        "settings.localIndex.clearCache": "Clear Cache"
     ]
 }

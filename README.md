@@ -10,7 +10,7 @@
 
 <p>
   <a href="https://github.com/qianyu0620/yuanftp/releases">
-    <img src="https://img.shields.io/badge/version-1.2.5-0071e3?style=flat-square" alt="Version 1.2.5" />
+    <img src="https://img.shields.io/badge/version-1.2.6-0071e3?style=flat-square" alt="Version 1.2.6" />
   </a>
   <img src="https://img.shields.io/badge/macOS-14.0%2B%20%7C%20Apple%20Silicon-111111?style=flat-square&logo=apple&logoColor=white" alt="macOS 14.0+ Apple Silicon" />
   <img src="https://img.shields.io/badge/Swift-5.10%2B-F05138?style=flat-square&logo=swift&logoColor=white" alt="Swift 5.10+" />
@@ -65,7 +65,7 @@ https://github.com/user-attachments/assets/baf6e165-cb06-44f8-97e9-964dd56c9528
 | 🧠 **字节级编码 & 时区自动校准** | 逐项保留原始 `rawNameBytes`；自动识别 UTF-8 / GB18030 / GBK / Big5 / Shift-JIS / EUC-KR / Windows-1252，混合编码目录共存不乱码；基于 `MDTM` 自动校准远端时区并转换为 Mac 本机时间 |
 | 🔔 **目录变动提醒 & 订阅推送** | 每次打开目录自动对比快照，高亮 `新增` / `更新` 与子目录更新数；右键「订阅文件夹更新」后，每次连接服务器后台自动对比并推送变更明细，支持一键下载与代次防覆盖基线刷新 |
 | 🪟 **双栏多窗格 · 拖放直达访达** | 本机与远端均支持 **1–4 个并列窗格**并记忆路径；支持本机 ↔ 远端双向拖放上传/下载，以及**直接拖入 macOS 访达（Finder）** 实体文件落盘 |
-| 🔍 **全盘 & 远端全局模糊/拼音搜索** | 本地 `YFL3` 二进制索引 + `FSEvents` 实时增量更新 + Spotlight 回退；远端支持断点续索、递归文件夹总大小缓存、**当前目录优先排序**及离线汉字拼音首字母/模糊匹配 |
+| 🔍 **全盘 & 远端全局模糊/拼音搜索** | 本地 `YFL4` 零拷贝 `mmap` 索引（C 并行 `getattrlistbulk` + `FSEvents` O(1) 增量同步 + Spotlight 回退）与独立设置开关；远端支持断点续索、递归文件夹总大小缓存、**当前目录优先排序**及离线汉字拼音首字母/模糊匹配 |
 | 🚀 **多端点加速 & 自适应并发** | 大文件支持多端点分片并行下载（2–8 路）与断点续传；远端索引提供「自动识别最大化并发」与「手动指定（1–12 路）」互斥模式，自动匹配服务器并发上限并清晰提示 |
 | 🔄 **断线自动回连 & 前台优先** | 遭遇服务器空闲踢出（`421`）或挂起状态（`451`）自动重连并重试；前台浏览目录或传输时自动让出后台索引槽位，杜绝卡死 |
 | 🌍 **8 国语言 · 纯净无打扰** | 支持跟随系统、简体中文、繁體中文、English、日本語、한국어、Deutsch、Français、Español；内置 `.DS_Store` / `._*` 上传过滤开关、悬停即停提示，以及**仅在设置页内提示**的 GitHub Releases 版本检测 |
@@ -193,7 +193,7 @@ YuanFTP/
 │   │   ├── Models/                    # 连接配置、远端条目（含字节指纹 ID）、传输任务、日志
 │   │   ├── Protocols/                 # FTP/FTPS、SFTP、TFTP、S3 引擎、多端点分片下载与并发探测
 │   │   ├── Snapshot/                  # 目录快照对比与文件夹订阅持久化（代次防覆盖写盘）
-│   │   └── Storage/                   # AES-GCM 凭据库、YFL3 本地索引、远端断点索引、8 语言包
+│   │   └── Storage/                   # AES-GCM 凭据库、YFL4 mmap 本地索引、远端断点索引、8 语言包
 │   └── YuanFTPApp/
 │       ├── ViewModels/                # 多窗格工作区状态机与远端会话调度
 │       └── Views/                     # 双栏界面、拖放载荷、订阅推送、全局搜索、设置与图文手册
@@ -253,7 +253,7 @@ YuanFTP 坚持「**纯本地、零上报、零追踪**」原则，所有数据�
 | 站点书签 | 名称、协议、地址、端口、用户名、编码（不含明文密码） | `~/Library/Application Support/YuanFTP/profiles.json` |
 | 加密凭据 | 密码 / S3 Secret（`AES-256-GCM` 加密，`0600` 权限） | `~/Library/Application Support/YuanFTP/credentials.enc` + `.vault.key` |
 | 快照与订阅 | 目录元数据（文件名、大小、时间戳、字节指纹）与订阅列表 | `snapshots.json`、`subscriptions.json` |
-| 搜索与大小缓存 | 本地 `YFL3` 二进制索引、远端断点索引、文件夹大小缓存 | `search_index/`、`local_folder_sizes.json` |
+| 搜索与大小缓存 | 本地 `YFL4` 零拷贝 `mmap` 索引、远端断点索引、文件夹大小缓存 | `search_index/`、`local_folder_sizes.json` |
 | 传输与日志历史 | 任务记录与脱敏日志（`PASS ******`），可随时手动清空 | `transfers_history.json`、`logs_history.json` |
 
 ---
@@ -261,10 +261,11 @@ YuanFTP 坚持「**纯本地、零上报、零追踪**」原则，所有数据�
 ## 📋 版本记录
 
 <details>
-<summary><strong>点击展开历史版本更新日志（v1.2.5 → v1.0.x）</strong></summary>
+<summary><strong>点击展开历史版本更新日志（v1.2.6 → v1.0.x）</strong></summary>
 
 | 版本 | 核心更新内容 |
 | --- | --- |
+| **v1.2.6** | 全新重构本地文件索引与缓存引擎（**`YFL4`**：C 层并行 `getattrlistbulk(2)` 抓取 + `IOPOL_THROTTLE` 低优先级 I/O + 零拷贝 `mmap` 二进制缓存 `local_index_v4.bin` + O(1) 增量 delta 覆盖层），并在**设置页新增独立的「本地文件索引与缓存」开关与管理区**（后台自动建立开关、实时进度、一键重建与清除缓存），冷启动加载 `< 0.03 ms`、10 万项检索 `< 8 ms`、零主线程卡顿（`76/76` 测试通过）。 |
 | **v1.2.5** | 新增**仅限设置页内提醒**的 GitHub Releases 自动版本检测（数据源：`qianyu0620/yuanftp`），支持 6 小时本地缓存、手动「检查更新」、语义版本比较、落后时一键下载新版 DMG 或跳转 Release 详情，并同步 8 国语言与隐私政策说明（`74/74` 测试通过）。 |
 | **v1.2.4** | 修复混合编码（GBK + UTF-8）同名文件导致快照基线被覆盖、「已知晓」后重连反复弹出更新推送的问题；引入 `rawNameBytes` 字节指纹 ID 与 `mutationGeneration` 代次防覆盖落盘；完善绿/橙横幅与多窗格「已知晓」跨入口同步、重复建连守卫及后台 worker 种子继承（`72/72` 测试通过）。 |
 | **v1.2.3** | 新增远端索引并发模式（**自动识别最大化并发** vs **手动 1–12 路**互斥开关），支持探测远端并发上限并在 UI 明确提示速度受服务器限制；增加前台操作主动让渡索引逻辑。 |

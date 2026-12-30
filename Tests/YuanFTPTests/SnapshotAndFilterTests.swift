@@ -1275,6 +1275,141 @@ struct SnapshotAndFilterTests {
         }
         #expect(MockUpdateURLProtocol.requestCount == 2)
     }
+
+    @Test func autoBuildLocalSearchIndexSettingPersistsAndDecouplesFromRemote() {
+        let suiteName = "com.yuanftp.tests.localidx.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let s1 = AppSettings(defaults: defaults)
+        #expect(!s1.autoBuildLocalSearchIndex)
+        #expect(!s1.autoBuildSearchIndexOnConnect)
+
+        // Enabling local background indexing must NOT toggle remote auto-index on connect.
+        s1.autoBuildLocalSearchIndex = true
+        #expect(s1.autoBuildLocalSearchIndex)
+        #expect(!s1.autoBuildSearchIndexOnConnect)
+
+        // Reloading from UserDefaults preserves both independently.
+        let s2 = AppSettings(defaults: defaults)
+        #expect(s2.autoBuildLocalSearchIndex)
+        #expect(!s2.autoBuildSearchIndexOnConnect)
+
+        s2.autoBuildSearchIndexOnConnect = true
+        s2.autoBuildLocalSearchIndex = false
+        let s3 = AppSettings(defaults: defaults)
+        #expect(!s3.autoBuildLocalSearchIndex)
+        #expect(s3.autoBuildSearchIndexOnConnect)
+    }
+
+    @Test func localSearchIndexYFL4MmapRoundTripDeltaOverlayAndPerformance() throws {
+        let fm = FileManager.default
+        let base = fm.temporaryDirectory.appendingPathComponent("yuanftp_yfl4_\(UUID().uuidString)", isDirectory: true)
+        let idxFile = base.appendingPathComponent("local_index_v4.bin")
+        let treeRoot = base.appendingPathComponent("workspace", isDirectory: true)
+        let bundleDir = treeRoot.appendingPathComponent("DemoApp.app", isDirectory: true)
+        let bundleInner = bundleDir.appendingPathComponent("Contents/MacOS", isDirectory: true)
+        defer { try? fm.removeItem(at: base) }
+
+        try fm.createDirectory(at: bundleInner, withIntermediateDirectories: true)
+        try Data("bin".utf8).write(to: bundleInner.appendingPathComponent("should_not_descend_binary"))
+        try Data("secret".utf8).write(to: treeRoot.appendingPathComponent(".hidden_secret.txt"))
+
+        // Create 50 folders x 40 files = 2,000 files including CJK entries.
+        for d in 0..<50 {
+            let dir = treeRoot.appendingPathComponent("folder_\(d)", isDirectory: true)
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            for f in 0..<40 {
+                let name = (d == 12 && f == 7) ? "架构设计文档_最终版.md" : "item_\(d)_\(f).txt"
+                try Data().write(to: dir.appendingPathComponent(name))
+            }
+        }
+
+        let store = LocalSearchIndexStore(storageURL: idxFile)
+        let crawlStart = CFAbsoluteTimeGetCurrent()
+        store.buildWholeMacIndex(
+            priorityRoot: treeRoot.appendingPathComponent("folder_12").path,
+            showHidden: false,
+            customRoots: [treeRoot.path],
+            resume: false,
+            isCancelled: { false },
+            onProgress: { _ in }
+        )
+        let crawlMs = (CFAbsoluteTimeGetCurrent() - crawlStart) * 1000.0
+        #expect(store.isCompleted)
+        // Bundle itself must be indexed, but NOT its interior binary.
+        #expect(store.search(query: "DemoApp.app", preferredRoot: treeRoot.path, showHidden: false, includeSpotlight: false).count == 1)
+        #expect(store.search(query: "should_not_descend_binary", preferredRoot: treeRoot.path, showHidden: false, includeSpotlight: false).isEmpty)
+        // Hidden file excluded when showHidden == false.
+        #expect(store.search(query: "hidden_secret", preferredRoot: treeRoot.path, showHidden: false, includeSpotlight: false).isEmpty)
+        // Zero duplicate for overlapping priorityRoot (folder_12) + customRoot (treeRoot).
+        let cnHits = store.search(query: "jgsjwd", preferredRoot: treeRoot.appendingPathComponent("folder_12").path, showHidden: false, includeSpotlight: false)
+        #expect(cnHits.count == 1 && cnHits[0].name == "架构设计文档_最终版.md" && cnHits[0].inPreferredRoot)
+
+        store.saveToDiskNow()
+        #expect(store.cacheFileSizeBytes > 0)
+
+        // Zero-copy mmap reload timing & search parity.
+        let reloaded = LocalSearchIndexStore(storageURL: idxFile)
+        let loadStart = CFAbsoluteTimeGetCurrent()
+        #expect(reloaded.loadFromDiskIfNeeded())
+        let loadMs = (CFAbsoluteTimeGetCurrent() - loadStart) * 1000.0
+        #expect(loadMs < 20.0)
+        #expect(reloaded.entryCount == store.entryCount)
+
+        // 100k-entry mmap & search benchmark.
+        let bigFile = base.appendingPathComponent("local_index_v4_100k.bin")
+        let bigStore = LocalSearchIndexStore(storageURL: bigFile)
+        let bulkNames = (0..<100_000).map { "benchmark_file_\($0).dat" }
+        bigStore.ingestSyntheticEntries(parentPath: treeRoot.path, names: bulkNames)
+        #expect(bigStore.entryCount == 100_000)
+        bigStore.saveToDiskNow()
+
+        let bigReloaded = LocalSearchIndexStore(storageURL: bigFile)
+        let bigLoadStart = CFAbsoluteTimeGetCurrent()
+        #expect(bigReloaded.loadFromDiskIfNeeded())
+        let bigLoadMs = (CFAbsoluteTimeGetCurrent() - bigLoadStart) * 1000.0
+        #expect(bigLoadMs < 20.0)
+
+        let searchStore = LocalSearchIndexStore(storageURL: nil)
+        searchStore.ingestSyntheticEntries(parentPath: "/bench/100k", names: bulkNames)
+        let searchStart = CFAbsoluteTimeGetCurrent()
+        let bulkHits = searchStore.search(query: "benchmark_file_98765", preferredRoot: "/bench", showHidden: false, includeSpotlight: false)
+        let searchMs = (CFAbsoluteTimeGetCurrent() - searchStart) * 1000.0
+        #expect(bulkHits.count == 1 && bulkHits[0].name == "benchmark_file_98765.dat")
+        #expect(searchMs < 50.0)
+
+        // O(1) delta overlay add/remove/reconcile survival across compaction & reload.
+        let liveFile = treeRoot.appendingPathComponent("delta_created_live.txt")
+        try Data("delta".utf8).write(to: liveFile)
+        let upsertStart = CFAbsoluteTimeGetCurrent()
+        reloaded.upsertPath(liveFile.path, isDirectory: false)
+        let upsertMs = (CFAbsoluteTimeGetCurrent() - upsertStart) * 1000.0
+        #expect(upsertMs < 20.0)
+        #expect(reloaded.search(query: "delta_created_live", preferredRoot: treeRoot.path, showHidden: false, includeSpotlight: false).count == 1)
+
+        let removeTarget = treeRoot.appendingPathComponent("folder_0/item_0_0.txt")
+        try fm.removeItem(at: removeTarget)
+        #expect(reloaded.reconcileDirectory(treeRoot.appendingPathComponent("folder_0").path, showHidden: false))
+        #expect(!reloaded.search(query: "item_0_0.txt", preferredRoot: treeRoot.path, showHidden: false, includeSpotlight: false).contains { $0.name == "item_0_0.txt" })
+
+        reloaded.saveToDiskNow()
+        let afterCompact = LocalSearchIndexStore(storageURL: idxFile)
+        #expect(afterCompact.loadFromDiskIfNeeded())
+        #expect(afterCompact.search(query: "delta_created_live", preferredRoot: treeRoot.path, showHidden: false, includeSpotlight: false).count == 1)
+        #expect(!afterCompact.search(query: "item_0_0.txt", preferredRoot: treeRoot.path, showHidden: false, includeSpotlight: false).contains { $0.name == "item_0_0.txt" })
+
+        // clear(removeDiskCache: true) deletes on-disk file cleanly.
+        afterCompact.clear(removeDiskCache: true)
+        #expect(afterCompact.cacheFileSizeBytes == 0)
+        #expect(afterCompact.entryCount == 0)
+        #expect(!fm.fileExists(atPath: idxFile.path))
+
+        print(String(
+            format: "[YFL4-BENCH] crawl_2000=%.2fms mmap_load_2k=%.3fms mmap_load_100k=%.3fms search_100k=%.2fms upsert=%.3fms cache_100k_bytes=%lld",
+            crawlMs, loadMs, bigLoadMs, searchMs, upsertMs, bigStore.cacheFileSizeBytes
+        ))
+    }
 }
 
 private final class MockUpdateURLProtocol: URLProtocol, @unchecked Sendable {

@@ -484,6 +484,18 @@ extension L10n {
         "settings.update.availableSubtitle": "현재 버전 v%@은(는) 최신 GitHub 릴리스보다 이전 버전입니다 (설정에서만 알림).",
         "settings.update.downloadBtn": "DMG 다운로드",
         "settings.update.releaseNotesBtn": "릴리스 보기",
-        "settings.update.failed": "업데이트 확인 실패: %@"
+        "settings.update.failed": "업데이트 확인 실패: %@",
+
+        // Local Background Index Settings & Cache
+        "settings.section.localIndex": "로컬 파일 인덱스 및 캐시",
+        "settings.autoBuildLocalIndex": "백그라운드에서 로컬 파일 인덱스 자동 생성 및 캐시",
+        "settings.autoBuildLocalIndex.hint": "낮은 우선순위 병렬 getattrlistbulk 스캔, 제로카피 mmap 바이너리 캐시(local_index_v4.bin), 실시간 FSEvents 동기화로 UI 지연 없이 검색합니다.",
+        "settings.localIndex.statusReady": "캐시됨 %d개 · %@ · 업데이트 %@",
+        "settings.localIndex.statusBuilding": "백그라운드 인덱싱 중 · %d개 스캔 (%d%%)",
+        "settings.localIndex.statusEmpty": "아직 로컬 인덱스 캐시가 없습니다",
+        "settings.localIndex.buildNow": "지금 생성",
+        "settings.localIndex.rebuildNow": "다시 빌드",
+        "settings.localIndex.stopNow": "중지",
+        "settings.localIndex.clearCache": "캐시 지우기"
     ]
 }

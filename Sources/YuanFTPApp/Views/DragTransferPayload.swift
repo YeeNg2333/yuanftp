@@ -329,6 +329,49 @@ final class WorkspaceRegistry {
         return entries.count
     }
 
+    var primaryViewModel: WorkspaceViewModel? {
+        prune()
+        return entries.values.compactMap(\.vm).first
+    }
+
+    var localIndexBuildingSnapshot: (scanned: Int, progress: Double)? {
+        prune()
+        for box in entries.values {
+            if let vm = box.vm, vm.isBuildingLocalIndex {
+                return (vm.globalLocalSearchScannedCount, vm.globalLocalSearchProgress)
+            }
+        }
+        return nil
+    }
+
+    func triggerLocalIndexRebuild(forceClear: Bool) {
+        if let vm = primaryViewModel {
+            if forceClear {
+                vm.rebuildLocalSearchIndex()
+            } else {
+                vm.resumeLocalSearchIndex()
+            }
+        }
+    }
+
+    func stopLocalIndexBuild() {
+        prune()
+        for box in entries.values {
+            if let vm = box.vm, vm.isBuildingLocalIndex {
+                vm.stopLocalIndexing()
+            }
+        }
+    }
+
+    func clearLocalIndexCache() {
+        prune()
+        if let vm = primaryViewModel {
+            vm.clearLocalSearchIndexCache()
+        } else {
+            LocalSearchIndexStore.shared.clear(removeDiskCache: true)
+        }
+    }
+
     private func prune() {
         entries = entries.filter { $0.value.vm != nil }
     }

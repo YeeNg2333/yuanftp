@@ -484,6 +484,18 @@ extension L10n {
         "settings.update.availableSubtitle": "Die installierte Version v%@ ist älter als das neueste GitHub-Release (Hinweis nur in Einstellungen).",
         "settings.update.downloadBtn": "DMG laden",
         "settings.update.releaseNotesBtn": "Release ansehen",
-        "settings.update.failed": "Update-Prüfung fehlgeschlagen: %@"
+        "settings.update.failed": "Update-Prüfung fehlgeschlagen: %@",
+
+        // Local Background Index Settings & Cache
+        "settings.section.localIndex": "Lokaler Dateiindex & Cache",
+        "settings.autoBuildLocalIndex": "Lokalen Dateiindex automatisch im Hintergrund aufbauen & cachen",
+        "settings.autoBuildLocalIndex.hint": "Nutzt paralleles getattrlistbulk mit niedriger Priorität, Zero-Copy-mmap-Binärcache (local_index_v4.bin) und FSEvents-Delta-Sync ohne UI-Ruckler.",
+        "settings.localIndex.statusReady": "%d Einträge im Cache · %@ · Stand %@",
+        "settings.localIndex.statusBuilding": "Indizierung läuft · %d gescannt (%d%%)",
+        "settings.localIndex.statusEmpty": "Noch kein lokaler Index-Cache vorhanden",
+        "settings.localIndex.buildNow": "Jetzt indizieren",
+        "settings.localIndex.rebuildNow": "Neu aufbauen",
+        "settings.localIndex.stopNow": "Stoppen",
+        "settings.localIndex.clearCache": "Cache leeren"
     ]
 }
