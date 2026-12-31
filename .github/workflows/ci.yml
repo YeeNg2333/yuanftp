@@ -27,7 +27,7 @@ jobs:
         run: brew install libssh2 openssl@3
 
       - name: Run tests
-        run: swift test --verbose --no-parallel
+        run: swift test --verbose --no-parallel -Xswiftc -Xfrontend -Xswiftc -solver-expression-time-threshold=30
 
       - name: Package and verify DMG
         run: ./scripts/ci_package.sh
