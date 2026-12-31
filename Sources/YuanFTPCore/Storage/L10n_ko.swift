@@ -514,6 +514,22 @@ extension L10n {
         "sub.recheckAllServersBtn": "모든 서버 새로고침",
         "sub.launchCheckingProgress": "모든 구독 서버를 백그라운드에서 새로고침 중...",
         "sub.toastLaunchUpdates": "시작 확인 완료: 구독 폴더 %d개에 업데이트가 있습니다",
-        "sub.toastLaunchAllClean": "시작 확인 완료: 구독 폴더 %d개에 변경 사항이 없습니다"
+        "sub.toastLaunchAllClean": "시작 확인 완료: 구독 폴더 %d개에 변경 사항이 없습니다",
+        "sub.progressLiveFormat": "순차 확인 중 (%d/%d): %@ · %d개 디렉터리 스캔됨",
+        "sub.toastAllCleanVerified": "구독 폴더 %d개(총 %d개 디렉터리) 확인 완료: 업데이트 없음",
+        "sub.toastBaselineReadyVerified": "구독 폴더 %d개(총 %d개 디렉터리) 스캔 및 초기 기준선 저장 완료",
+        "sub.toastLaunchAllCleanVerified": "구독 확인 완료: %d개 폴더(총 %d개 디렉터리) 완전 확인, 업데이트 없음",
+        "sub.toastIncomplete": "구독 폴더 %d개를 완전히 확인하지 못했습니다(벨에서 다시 시도)",
+        "sub.summaryAllCleanVerified": "모두 확인 완료: 구독 %d개(%d개 디렉터리 / %d개 파일), 업데이트 없음",
+        "sub.summaryHasUpdates": "확인 완료: 구독 폴더 %d개 업데이트 감지(%d개 디렉터리 확인)",
+        "sub.summaryIncomplete": "구독 %d개의 하위 디렉터리 확인이 미완료되어 변경 없음으로 표시하지 않습니다",
+        "sub.rowVerifiedStats": "%d개 디렉터리 · %d개 파일 확인 완료",
+        "sub.rowIncompleteStats": "미완료: %d개 스캔, %d개 하위 폴더 실패",
+        "sub.statusPendingCheck": "확인 대기",
+        "sub.statusIncomplete": "미완료",
+        "sub.errConnectLimited": "서버 동시 연결 제한으로 연결할 수 없습니다. 유휴 상태에서 단일 연결로 재시도합니다",
+        "sub.rowScanningLive": "하위 폴더 재귀 확인 중(%d개 디렉터리 완료) · 현재: %@",
+        "sub.rowQueuedWaiting": "대기 중(이전 구독 폴더 확인 완료 후 시작)",
+        "sub.bannerViewList": "목록 보기"
     ]
 }

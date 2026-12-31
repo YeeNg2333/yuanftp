@@ -1468,6 +1468,60 @@ struct SnapshotAndFilterTests {
         #expect(deepCheck.hasChanges)
         #expect(deepCheck.totalChangeCount == 2)
     }
+
+    @Test func inspectSubscribedDiffSameSessionRecheckNeverSwallowsUpdates() {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("yuanftp_subbug_\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = DirectorySnapshotStore(storageURL: dir.appendingPathComponent("snapshots.json"))
+        let serverKey = "ftp://demo@127.0.0.1:21"
+        let path = "/projects/nested"
+        let baseDate = Date(timeIntervalSince1970: 1_760_000_000)
+
+        let initial = [
+            RemoteItem(name: "v1.pdf", path: "\(path)/v1.pdf", isDirectory: false, size: 100, modifiedAt: baseDate)
+        ]
+
+        // 1. First baseline capture in this session.
+        let first = store.inspectSubscribedDiff(serverKey: serverKey, path: path, items: initial, now: baseDate)
+        #expect(first.isFirstVisit)
+        #expect(!first.hasChanges)
+
+        // 2. Server adds a new file & modifies existing file in the SAME session (regression for `.some(nil)` bug).
+        let updated = [
+            RemoteItem(name: "v1.pdf", path: "\(path)/v1.pdf", isDirectory: false, size: 250, modifiedAt: baseDate.addingTimeInterval(60)),
+            RemoteItem(name: "v2.pdf", path: "\(path)/v2.pdf", isDirectory: false, size: 512, modifiedAt: baseDate.addingTimeInterval(120))
+        ]
+        let second = store.inspectSubscribedDiff(serverKey: serverKey, path: path, items: updated, now: baseDate.addingTimeInterval(120))
+        #expect(!second.isFirstVisit)
+        #expect(second.addedItems.map(\.name) == ["v2.pdf"])
+        #expect(second.modifiedItems.map(\.name) == ["v1.pdf"])
+
+        // 3. Re-checking again without acknowledging still reports the exact same unread changes.
+        let third = store.inspectSubscribedDiff(serverKey: serverKey, path: path, items: updated, now: baseDate.addingTimeInterval(180))
+        #expect(!third.isFirstVisit)
+        #expect(third.totalChangeCount == 2)
+
+        // 4. Explicit acknowledge advances baseline; subsequent check reports 0 changes.
+        let acked = store.acknowledge(serverKey: serverKey, path: path, currentItems: updated)
+        #expect(!acked.hasChanges)
+        let fourth = store.inspectSubscribedDiff(serverKey: serverKey, path: path, items: updated, now: baseDate.addingTimeInterval(240))
+        #expect(!fourth.isFirstVisit)
+        #expect(!fourth.hasChanges)
+
+        // 5. Folder first visited via `recordAndDiff` (leaving session baseline `.some(nil)` previously)
+        // must still detect subsequent updates via `inspectSubscribedDiff`.
+        let otherPath = "/projects/visited_first"
+        let visitedFirst = store.recordAndDiff(serverKey: serverKey, path: otherPath, items: [
+            RemoteItem(name: "seed.txt", path: "\(otherPath)/seed.txt", isDirectory: false, size: 10, modifiedAt: baseDate)
+        ], now: baseDate)
+        #expect(visitedFirst.isFirstVisit)
+        let afterSubUpdate = store.inspectSubscribedDiff(serverKey: serverKey, path: otherPath, items: [
+            RemoteItem(name: "seed.txt", path: "\(otherPath)/seed.txt", isDirectory: false, size: 10, modifiedAt: baseDate),
+            RemoteItem(name: "new.txt", path: "\(otherPath)/new.txt", isDirectory: false, size: 99, modifiedAt: baseDate.addingTimeInterval(30))
+        ], now: baseDate.addingTimeInterval(30))
+        #expect(!afterSubUpdate.isFirstVisit)
+        #expect(afterSubUpdate.addedItems.map(\.name) == ["new.txt"])
+    }
 }
 
 private final class MockUpdateURLProtocol: URLProtocol, @unchecked Sendable {

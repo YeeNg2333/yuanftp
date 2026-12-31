@@ -514,6 +514,22 @@ extension L10n {
         "sub.recheckAllServersBtn": "Alle Server prüfen",
         "sub.launchCheckingProgress": "Abonnierte Server werden im Hintergrund geprüft...",
         "sub.toastLaunchUpdates": "Startprüfung abgeschlossen: %d abonnierte(r) Ordner aktualisiert",
-        "sub.toastLaunchAllClean": "Startprüfung abgeschlossen: %d abonnierte(r) Ordner unverändert"
+        "sub.toastLaunchAllClean": "Startprüfung abgeschlossen: %d abonnierte(r) Ordner unverändert",
+        "sub.progressLiveFormat": "Prüfe (%d/%d): %@ · %d Ordner gescannt",
+        "sub.toastAllCleanVerified": "%d abonnierte(r) Ordner geprüft (%d Ordner): keine Updates",
+        "sub.toastBaselineReadyVerified": "%d abonnierte(r) Ordner gescannt (%d Ordner) und Ausgangsstand gespeichert",
+        "sub.toastLaunchAllCleanVerified": "Abo-Prüfung abgeschlossen: %d Ordner geprüft (%d Unterordner), keine Updates",
+        "sub.toastIncomplete": "%d abonnierte(r) Ordner unvollständig geprüft — über die Glocke erneut versuchen",
+        "sub.summaryAllCleanVerified": "Vollständig geprüft: %d Abo(s) (%d Ordner / %d Dateien), keine Updates",
+        "sub.summaryHasUpdates": "Prüfung abgeschlossen: %d Ordner aktualisiert (%d Ordner geprüft)",
+        "sub.summaryIncomplete": "%d Abo(s) unvollständig geprüft und nicht als aktuell markiert",
+        "sub.rowVerifiedStats": "%d Ordner · %d Dateien geprüft",
+        "sub.rowIncompleteStats": "Unvollständig: %d gescannt, %d fehlgeschlagen",
+        "sub.statusPendingCheck": "Ausstehend",
+        "sub.statusIncomplete": "Unvollständig",
+        "sub.errConnectLimited": "Verbindung durch Serverlimit begrenzt — wird im Leerlauf sequenziell erneut versucht",
+        "sub.rowScanningLive": "Unterordner werden geprüft (%d Ordner) · Aktuell: %@",
+        "sub.rowQueuedWaiting": "Warteschlange (startet nach vollständigem Abschluss des vorherigen Ordners)",
+        "sub.bannerViewList": "Liste anzeigen"
     ]
 }

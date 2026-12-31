@@ -514,6 +514,22 @@ extension L10n {
         "sub.recheckAllServersBtn": "Actualizar todos",
         "sub.launchCheckingProgress": "Actualizando todos los servidores suscritos...",
         "sub.toastLaunchUpdates": "Revisión inicial: %d carpeta(s) suscrita(s) con cambios",
-        "sub.toastLaunchAllClean": "Revisión inicial: %d carpeta(s) sin cambios"
+        "sub.toastLaunchAllClean": "Revisión inicial: %d carpeta(s) sin cambios",
+        "sub.progressLiveFormat": "Comprobando (%d/%d): %@ · %d carpeta(s) analizada(s)",
+        "sub.toastAllCleanVerified": "%d carpeta(s) suscrita(s) verificada(s) (%d carpeta(s)): sin cambios",
+        "sub.toastBaselineReadyVerified": "%d carpeta(s) suscrita(s) analizada(s) (%d carpeta(s)), línea base guardada",
+        "sub.toastLaunchAllCleanVerified": "Revisión completa: %d carpeta(s) verificada(s) (%d carpeta(s)), sin cambios",
+        "sub.toastIncomplete": "%d carpeta(s) suscrita(s) no se pudieron revisar por completo — reintenta en la campana",
+        "sub.summaryAllCleanVerified": "Todo verificado: %d suscripción(es) (%d carpeta(s) / %d archivo(s)), sin cambios",
+        "sub.summaryHasUpdates": "Revisión completa: %d carpeta(s) con cambios (%d carpeta(s) verificada(s))",
+        "sub.summaryIncomplete": "%d suscripción(es) incompleta(s); no se marcan como sin cambios",
+        "sub.rowVerifiedStats": "%d carpeta(s) · %d archivo(s) verificado(s)",
+        "sub.rowIncompleteStats": "Incompleto: %d analizada(s), %d fallida(s)",
+        "sub.statusPendingCheck": "Pendiente",
+        "sub.statusIncomplete": "Incompleto",
+        "sub.errConnectLimited": "Conexión limitada por el servidor — se reintentará secuencialmente cuando esté libre",
+        "sub.rowScanningLive": "Analizando subcarpetas (%d carpeta(s)) · Actual: %@",
+        "sub.rowQueuedWaiting": "En cola (iniciará al terminar por completo la carpeta anterior)",
+        "sub.bannerViewList": "Ver lista"
     ]
 }

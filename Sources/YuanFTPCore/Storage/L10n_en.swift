@@ -514,6 +514,22 @@ extension L10n {
         "sub.recheckAllServersBtn": "Refresh All Servers",
         "sub.launchCheckingProgress": "Refreshing all subscribed servers in background...",
         "sub.toastLaunchUpdates": "Launch check complete: %d subscribed folder(s) updated",
-        "sub.toastLaunchAllClean": "Launch check complete: %d subscribed folder(s) unchanged"
+        "sub.toastLaunchAllClean": "Launch check complete: %d subscribed folder(s) unchanged",
+        "sub.progressLiveFormat": "Checking (%d/%d): %@ · %d dir(s) scanned",
+        "sub.toastAllCleanVerified": "Verified %d subscribed folder(s) (%d dir(s)): no updates",
+        "sub.toastBaselineReadyVerified": "Scanned %d subscribed folder(s) (%d dir(s)) and saved initial baseline",
+        "sub.toastLaunchAllCleanVerified": "Subscription check complete: verified %d folder(s) (%d dir(s)), no updates",
+        "sub.toastIncomplete": "%d subscribed folder(s) could not be fully verified — open the bell to retry",
+        "sub.summaryAllCleanVerified": "All checked: %d subscription(s) (%d dir(s) / %d file(s)), no updates",
+        "sub.summaryHasUpdates": "Check complete: %d subscribed folder(s) updated (%d dir(s) verified)",
+        "sub.summaryIncomplete": "%d subscription(s) had incomplete subfolder reads and will not be marked up to date",
+        "sub.rowVerifiedStats": "Verified %d dir(s) · %d file(s)",
+        "sub.rowIncompleteStats": "Incomplete: %d dir(s) scanned, %d subfolder(s) failed",
+        "sub.statusPendingCheck": "Pending",
+        "sub.statusIncomplete": "Incomplete",
+        "sub.errConnectLimited": "Connection limited by server concurrency cap — retrying sequentially when idle",
+        "sub.rowScanningLive": "Scanning subfolders (%d dir(s) checked) · Current: %@",
+        "sub.rowQueuedWaiting": "Queued (starts after the previous subscription finishes completely)",
+        "sub.bannerViewList": "View List"
     ]
 }

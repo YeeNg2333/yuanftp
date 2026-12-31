@@ -514,6 +514,22 @@ extension L10n {
         "sub.recheckAllServersBtn": "全サーバーを更新",
         "sub.launchCheckingProgress": "すべての購読サーバーをバックグラウンド更新中...",
         "sub.toastLaunchUpdates": "起動時チェック完了：%d 件の購読フォルダに更新があります",
-        "sub.toastLaunchAllClean": "起動時チェック完了：%d 件の購読フォルダに変更はありません"
+        "sub.toastLaunchAllClean": "起動時チェック完了：%d 件の購読フォルダに変更はありません",
+        "sub.progressLiveFormat": "順次確認中 (%d/%d)：%@ · %d ディレクトリ確認済み",
+        "sub.toastAllCleanVerified": "%d 件の購読フォルダ（計 %d ディレクトリ）を確認完了：更新なし",
+        "sub.toastBaselineReadyVerified": "%d 件の購読フォルダ（計 %d ディレクトリ）を走査し初期スナップショットを保存しました",
+        "sub.toastLaunchAllCleanVerified": "購読チェック完了：%d 件（計 %d ディレクトリ）を完全確認、更新なし",
+        "sub.toastIncomplete": "%d 件の購読フォルダで完全確認できませんでした（ベルから再試行）",
+        "sub.summaryAllCleanVerified": "すべて確認完了：%d 件の購読（%d ディレクトリ / %d ファイル）、更新なし",
+        "sub.summaryHasUpdates": "確認完了：%d 件の購読フォルダに更新を検出（%d ディレクトリ確認済み）",
+        "sub.summaryIncomplete": "%d 件の購読でサブディレクトリ読み取りが未完了のため「更新なし」とは表示しません",
+        "sub.rowVerifiedStats": "%d ディレクトリ · %d ファイル確認済み",
+        "sub.rowIncompleteStats": "未完了：%d ディレクトリ走査済み、%d 件失敗",
+        "sub.statusPendingCheck": "確認待ち",
+        "sub.statusIncomplete": "未完了",
+        "sub.errConnectLimited": "サーバーの同時接続制限により接続できませんでした。待機後に単一接続で再試行します",
+        "sub.rowScanningLive": "サブフォルダを再帰確認中（%d ディレクトリ確認済み）· 現在：%@",
+        "sub.rowQueuedWaiting": "待機中（前の購読フォルダの確認完了後に開始します）",
+        "sub.bannerViewList": "一覧を表示"
     ]
 }

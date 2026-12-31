@@ -290,14 +290,18 @@ public final class DirectorySnapshotStore: @unchecked Sendable {
         let key = Self.makeKey(serverKey: serverKey, path: normalizedPath)
 
         lock.lock()
-        let pinnedBaseline = sessionBaselines[key]
-        let diskBaseline = snapshots[key]
+        let effectiveBaseline: DirectorySnapshot?
+        if let outer = sessionBaselines[key], let validPinned = outer {
+            effectiveBaseline = validPinned
+        } else if let diskBaseline = snapshots[key] {
+            effectiveBaseline = diskBaseline
+            sessionBaselines[key] = diskBaseline
+        } else {
+            effectiveBaseline = nil
+        }
 
         // Case 1: Existing baseline in session or on disk -> diff WITHOUT advancing disk snapshot.
-        if let baseline = pinnedBaseline ?? diskBaseline {
-            if pinnedBaseline == nil {
-                sessionBaselines[key] = baseline
-            }
+        if let baseline = effectiveBaseline {
             lock.unlock()
             return computeDiff(key: key, path: normalizedPath, baseline: baseline, currentItems: items)
         }
@@ -316,10 +320,11 @@ public final class DirectorySnapshotStore: @unchecked Sendable {
             return computeDiff(key: key, path: normalizedPath, baseline: emptyBaseline, currentItems: items)
         }
 
-        // Case 3: Truly first baseline for this subscribed folder -> save initial baseline to disk.
+        // Case 3: Truly first baseline for this subscribed folder -> save initial baseline to disk
+        // and pin it as a concrete snapshot in-session so subsequent checks in the same session detect changes.
         let newSnapshot = makeSnapshot(key: key, serverKey: serverKey, path: normalizedPath, items: items, visitedAt: now)
         snapshots[key] = newSnapshot
-        sessionBaselines[key] = .some(nil)
+        sessionBaselines[key] = newSnapshot
         mutationGeneration &+= 1
         lock.unlock()
         if persistFirstBaseline {

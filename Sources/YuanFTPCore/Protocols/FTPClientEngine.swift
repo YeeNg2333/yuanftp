@@ -109,7 +109,7 @@ public actor FTPClientEngine: RemoteClient {
 
     public init(profile: ConnectionProfile, timeoutSeconds: Int = 15, uploadEncodingOverride: UploadFilenameEncoding? = nil) {
         self.profile = profile
-        self.timeoutMs = Int32(max(5, timeoutSeconds) * 1000)
+        self.timeoutMs = Int32(max(2, timeoutSeconds) * 1000)
         self.uploadEncodingOverride = uploadEncodingOverride
         self.diagnostics.activeEncoding = profile.preferredEncoding == .auto ? .utf8 : profile.preferredEncoding
     }
@@ -440,11 +440,18 @@ public actor FTPClientEngine: RemoteClient {
                 diagSnapshot.timezoneNote = "UTC → 本机时区"
             }
 
-            diagSnapshot.detectedEncoding = parsed.encodingDetection.encoding
-            diagSnapshot.activeEncoding = parsed.activeEncoding
-            diagSnapshot.isEncodingTentativeASCII = parsed.encodingDetection.isTentativeASCII
+            if encodingOverride == .auto && parsed.encodingDetection.isTentativeASCII && !diagInit.isEncodingTentativeASCII {
+                diagSnapshot.detectedEncoding = diagInit.detectedEncoding
+                diagSnapshot.activeEncoding = encInit
+                diagSnapshot.isEncodingTentativeASCII = false
+                encSnapshot = encInit
+            } else {
+                diagSnapshot.detectedEncoding = parsed.encodingDetection.encoding
+                diagSnapshot.activeEncoding = parsed.activeEncoding
+                diagSnapshot.isEncodingTentativeASCII = parsed.encodingDetection.isTentativeASCII
+                encSnapshot = parsed.activeEncoding
+            }
             diagSnapshot.detectedFormat = parsed.format
-            encSnapshot = parsed.activeEncoding
 
             if !parsed.encodingDetection.isTentativeASCII {
                 log(.info, "目录识别：编码=\(parsed.activeEncoding.shortLabel) · 格式=\(parsed.format.rawValue) · \(parsed.items.count) 项")
@@ -1474,9 +1481,11 @@ public actor FTPClientEngine: RemoteClient {
         cmd.append(primaryBytes)
         let firstReply = try sendCommandBytes(cmd, display: "CWD \(normalized)", on: stream, encoding: &encoding, timeoutMs: timeoutMs, log: log)
         if (500...599).contains(firstReply.code) && normalized.utf8.contains(where: { $0 >= 0x80 }) {
-            let fallbacks: [RemoteEncodingOption] = [.utf8, .gb18030, .big5, .shiftJIS, .eucKR]
+            let commonFallbacks: [RemoteEncodingOption] = [.utf8, .gb18030]
+            let secondaryFallbacks: [RemoteEncodingOption] = [.big5, .shiftJIS, .eucKR]
+            let allFallbacks: [RemoteEncodingOption] = commonFallbacks + secondaryFallbacks
             var tried: [Data] = [primaryBytes]
-            for altEnc in fallbacks where altEnc != primaryEnc {
+            for altEnc in commonFallbacks where altEnc != primaryEnc {
                 guard let altBytes = normalized.data(using: altEnc.stringEncoding), !tried.contains(altBytes) else { continue }
                 tried.append(altBytes)
                 var altCmd = Data("CWD ".utf8)
@@ -1489,12 +1498,12 @@ public actor FTPClientEngine: RemoteClient {
                 }
             }
 
-            // Mixed-encoding directory tree fallback (e.g. /<GBK parent>/<UTF-8 child>).
+            // Mixed-encoding directory tree fallback (e.g. /<GBK parent>/<UTF-8 child>) right after UTF-8/GB18030 full-path attempts.
             let segments = normalized.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
             if segments.count >= 2 {
                 let rootReply = try sendCommand("CWD /", on: stream, encoding: &encoding, timeoutMs: timeoutMs, log: log)
                 if (200...299).contains(rootReply.code) {
-                    let orderedEncs = [primaryEnc] + fallbacks.filter { $0 != primaryEnc }
+                    let orderedEncs = [primaryEnc] + allFallbacks.filter { $0 != primaryEnc }
                     var lastGoodReply: FTPReply?
                     var allSucceeded = true
                     for seg in segments {
@@ -1521,6 +1530,19 @@ public actor FTPClientEngine: RemoteClient {
                     if allSucceeded, let lastGoodReply {
                         return lastGoodReply
                     }
+                }
+            }
+
+            for altEnc in secondaryFallbacks where altEnc != primaryEnc {
+                guard let altBytes = normalized.data(using: altEnc.stringEncoding), !tried.contains(altBytes) else { continue }
+                tried.append(altBytes)
+                var altCmd = Data("CWD ".utf8)
+                altCmd.append(altBytes)
+                let altReply = try sendCommandBytes(altCmd, display: "CWD \(normalized) [\(altEnc.shortLabel)]", on: stream, encoding: &encoding, timeoutMs: timeoutMs, log: log)
+                if (200...299).contains(altReply.code) {
+                    encoding = altEnc
+                    diag.activeEncoding = altEnc
+                    return altReply
                 }
             }
         }

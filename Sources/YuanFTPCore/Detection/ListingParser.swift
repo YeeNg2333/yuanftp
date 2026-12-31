@@ -167,8 +167,10 @@ public enum ListingParser {
     }
 
     public static func normalizeRemotePath(_ path: String) -> String {
-        var p = path.trimmingCharacters(in: .whitespacesAndNewlines)
-        if p.isEmpty { return "/" }
+        if path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "/"
+        }
+        var p = path.trimmingCharacters(in: .newlines)
         if !p.hasPrefix("/") { p = "/" + p }
         while p.count > 1 && p.hasSuffix("/") {
             p.removeLast()
@@ -311,6 +313,8 @@ public enum ListingParser {
 
         guard let factsStr = String(data: factsData, encoding: .ascii) else { return nil }
         var isDir = false
+        var isSymlink = false
+        var rawType = ""
         var size: Int64 = 0
         var modUTC: Date?
         var perms: String?
@@ -328,7 +332,7 @@ public enum ListingParser {
                 if t == "cdir" || t == "pdir" {
                     return nil
                 }
-                isDir = (t == "dir")
+                rawType = t
             case "size", "sizd":
                 size = Int64(val) ?? size
             case "modify":
@@ -342,11 +346,19 @@ public enum ListingParser {
             }
         }
         guard hasType else { return nil }
+        if rawType == "dir" {
+            isDir = true
+        } else if rawType.contains("slink") || rawType.contains("symlink") {
+            isSymlink = true
+            if let p = perms?.lowercased(), (p.contains("e") || p.contains("l")) {
+                isDir = true
+            }
+        }
 
         return RawParsedEntry(
             rawNameBytes: rawNameBytes,
             isDirectory: isDir,
-            isSymlink: false,
+            isSymlink: isSymlink,
             symlinkTargetBytes: nil,
             size: size,
             utcModifiedAt: modUTC,
