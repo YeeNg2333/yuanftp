@@ -459,6 +459,19 @@ public final class RemoteSearchIndexStore: @unchecked Sendable {
         }
     }
 
+    public func isLoadedInMemory(serverKey: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return cache[serverKey] != nil
+    }
+
+    /// Returns cached folder sizes strictly from memory without triggering disk load or recursive recomputation.
+    public func peekCachedFolderSizes(for serverKey: String) -> [String: Int64]? {
+        lock.lock()
+        defer { lock.unlock() }
+        return cache[serverKey]?.folderSizes
+    }
+
     public func folderSizes(for serverKey: String) -> [String: Int64] {
         lock.lock()
         guard let snapshot = loadLocked(serverKey: serverKey) else {
@@ -549,6 +562,25 @@ public final class RemoteSearchIndexStore: @unchecked Sendable {
         pendingAsyncSaves[serverKey] = work
         lock.unlock()
         ioQueue.asyncAfter(deadline: .now() + debounceSeconds, execute: work)
+    }
+
+    public func flushAllPendingSaves() {
+        lock.lock()
+        let pendingKeys = Array(pendingAsyncSaves.keys)
+        for work in pendingAsyncSaves.values {
+            work.cancel()
+        }
+        pendingAsyncSaves.removeAll()
+        lock.unlock()
+        for key in pendingKeys {
+            flush(serverKey: key)
+        }
+    }
+
+    public func statsAsync(for serverKey: String) async -> RemoteIndexStats {
+        await Task.detached(priority: .utility) { [weak self] in
+            self?.stats(for: serverKey) ?? RemoteIndexStats(directoryCount: 0, itemCount: 0, updatedAt: nil)
+        }.value
     }
 
     public func loadCheckpoint(for serverKey: String) -> RemoteIndexCheckpoint? {

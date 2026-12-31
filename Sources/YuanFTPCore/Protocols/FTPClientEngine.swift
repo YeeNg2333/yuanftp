@@ -109,7 +109,7 @@ public actor FTPClientEngine: RemoteClient {
 
     public init(profile: ConnectionProfile, timeoutSeconds: Int = 15, uploadEncodingOverride: UploadFilenameEncoding? = nil) {
         self.profile = profile
-        self.timeoutMs = Int32(max(5, timeoutSeconds) * 1000)
+        self.timeoutMs = Int32(max(2, timeoutSeconds) * 1000)
         self.uploadEncodingOverride = uploadEncodingOverride
         self.diagnostics.activeEncoding = profile.preferredEncoding == .auto ? .utf8 : profile.preferredEncoding
     }
@@ -121,12 +121,12 @@ public actor FTPClientEngine: RemoteClient {
         }
     }
 
-    private func runIO<T: Sendable>(_ work: @escaping @Sendable (CancelFlag) throws -> T) async throws -> T {
+    private func runIO<T: Sendable>(graceMsBeforeCancel: Int = 0, _ work: @escaping @Sendable (CancelFlag) throws -> T) async throws -> T {
         // NOTE: This actor is re-entrancy safe only when callers serialize transfers;
         // running blocking POSIX socket calls on a dedicated serial DispatchQueue prevents
         // starving Swift's cooperative thread pool during large FTP transfers.
         let activeControl = self.control
-        return try await runCancellableBlocking(on: ioQueue) { flag in
+        return try await runCancellableBlocking(on: ioQueue, graceMsBeforeCancel: graceMsBeforeCancel) { flag in
             activeControl.cancelFlag = flag
             defer {
                 if activeControl.cancelFlag === flag {
@@ -256,6 +256,7 @@ public actor FTPClientEngine: RemoteClient {
         lastSecret = ""
         let shouldQuit = isConnected && control.isOpen
         let stream = control
+        stream.cancelFlag?.cancel()
         isConnected = false
         control = SocketTLSStream()
         await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
@@ -274,7 +275,7 @@ public actor FTPClientEngine: RemoteClient {
         encodingOverride: RemoteEncodingOption,
         log: @escaping LogCallback
     ) async throws -> DirectoryListingResult {
-        try await withAutoReconnect(log: log) {
+        try await withAutoReconnect(restorePreviousPath: false, log: log) {
             try await self.listDirectoryOnce(path: path, encodingOverride: encodingOverride, resolvePWD: true, preferDirectPathCommand: false, log: log)
         }
     }
@@ -284,8 +285,29 @@ public actor FTPClientEngine: RemoteClient {
         encodingOverride: RemoteEncodingOption,
         log: @escaping LogCallback
     ) async throws -> DirectoryListingResult {
-        try await withAutoReconnect(log: log) {
+        try await withAutoReconnect(restorePreviousPath: false, log: log) {
             try await self.listDirectoryOnce(path: path, encodingOverride: encodingOverride, resolvePWD: false, preferDirectPathCommand: true, log: log)
+        }
+    }
+
+    /// Shared single-channel listing used when background indexing or subscription checks share `mainClient`:
+    /// grants a brief 450ms grace window on cancellation so normal listings finish cleanly without tearing
+    /// down the authenticated FTP control socket (preventing full reconnects and 1-slot `421` storms).
+    public func listDirectoryForSharedIndex(
+        path: String,
+        encodingOverride: RemoteEncodingOption,
+        log: @escaping LogCallback
+    ) async throws -> DirectoryListingResult {
+        try await withAutoReconnect(restorePreviousPath: false, log: log) {
+            try await self.listDirectoryOnce(
+                path: path,
+                encodingOverride: encodingOverride,
+                resolvePWD: false,
+                preferDirectPathCommand: true,
+                cancelGraceMs: 450,
+                maxCommandTimeoutMs: 3_500,
+                log: log
+            )
         }
     }
 
@@ -294,6 +316,8 @@ public actor FTPClientEngine: RemoteClient {
         encodingOverride: RemoteEncodingOption,
         resolvePWD: Bool,
         preferDirectPathCommand: Bool,
+        cancelGraceMs: Int = 0,
+        maxCommandTimeoutMs: Int32 = 8_000,
         log: @escaping LogCallback
     ) async throws -> DirectoryListingResult {
         try ensureConnected()
@@ -306,7 +330,7 @@ public actor FTPClientEngine: RemoteClient {
         let stream = control
         let profileCopy = profile
         let timeoutMs = self.timeoutMs
-        let listTimeoutMs: Int32 = min(timeoutMs, 8_000)
+        let listTimeoutMs: Int32 = min(timeoutMs, maxCommandTimeoutMs)
         let encInit = serverEncodingForActiveSession
         let diagInit = diagnostics
         let tzInit = tzOffsetCache
@@ -315,7 +339,7 @@ public actor FTPClientEngine: RemoteClient {
         let mlsdSkipInit = mlsdUnsupported
         let directMlsdSkipInit = directMLSDPathUnsupported
 
-        let result = try await runIO { flag -> (path: String, items: [RemoteItem], diag: ServerDiagnostics, enc: RemoteEncodingOption, tz: Int?, sample: String, binarySet: Bool, epsvSkip: Bool, mlsdSkip: Bool, directMlsdSkip: Bool) in
+        let result = try await runIO(graceMsBeforeCancel: cancelGraceMs) { flag -> (path: String, items: [RemoteItem], diag: ServerDiagnostics, enc: RemoteEncodingOption, tz: Int?, sample: String, binarySet: Bool, epsvSkip: Bool, mlsdSkip: Bool, directMlsdSkip: Bool) in
             if flag.isCancelled { throw CancellationError() }
             var encSnapshot = encInit
             var diagSnapshot = diagInit
@@ -440,11 +464,18 @@ public actor FTPClientEngine: RemoteClient {
                 diagSnapshot.timezoneNote = "UTC → 本机时区"
             }
 
-            diagSnapshot.detectedEncoding = parsed.encodingDetection.encoding
-            diagSnapshot.activeEncoding = parsed.activeEncoding
-            diagSnapshot.isEncodingTentativeASCII = parsed.encodingDetection.isTentativeASCII
+            if encodingOverride == .auto && parsed.encodingDetection.isTentativeASCII && !diagInit.isEncodingTentativeASCII {
+                diagSnapshot.detectedEncoding = diagInit.detectedEncoding
+                diagSnapshot.activeEncoding = encInit
+                diagSnapshot.isEncodingTentativeASCII = false
+                encSnapshot = encInit
+            } else {
+                diagSnapshot.detectedEncoding = parsed.encodingDetection.encoding
+                diagSnapshot.activeEncoding = parsed.activeEncoding
+                diagSnapshot.isEncodingTentativeASCII = parsed.encodingDetection.isTentativeASCII
+                encSnapshot = parsed.activeEncoding
+            }
             diagSnapshot.detectedFormat = parsed.format
-            encSnapshot = parsed.activeEncoding
 
             if !parsed.encodingDetection.isTentativeASCII {
                 log(.info, "目录识别：编码=\(parsed.activeEncoding.shortLabel) · 格式=\(parsed.format.rawValue) · \(parsed.items.count) 项")
@@ -1077,16 +1108,16 @@ public actor FTPClientEngine: RemoteClient {
         }
     }
 
-    private func ensureConnectedOrReconnect(log: @escaping LogCallback) async throws {
+    private func ensureConnectedOrReconnect(restorePreviousPath: Bool = true, log: @escaping LogCallback) async throws {
         if isConnected && control.isOpen { return }
         guard !userDisconnected && hasEverConnected else {
             throw YuanFTPError.connectionFailed("尚未连接到服务器")
         }
         log(.info, "检测到连接已关闭，正在自动重连...")
-        try await reconnectPreservingSession(log: log)
+        try await reconnectPreservingSession(restorePreviousPath: restorePreviousPath, log: log)
     }
 
-    private func reconnectPreservingSession(log: @escaping LogCallback) async throws {
+    private func reconnectPreservingSession(restorePreviousPath: Bool = true, log: @escaping LogCallback) async throws {
         let savedPath = currentPath
         let savedEncoding = serverEncodingForActiveSession
         let savedDetectedEnc = diagnostics.detectedEncoding
@@ -1107,7 +1138,7 @@ public actor FTPClientEngine: RemoteClient {
             diagnostics.isEncodingTentativeASCII = false
         }
 
-        if savedPath != "/" && savedPath != currentPath {
+        if restorePreviousPath && savedPath != "/" && savedPath != currentPath {
             let stream = control
             let timeoutMs = self.timeoutMs
             let encInit = serverEncodingForActiveSession
@@ -1130,10 +1161,11 @@ public actor FTPClientEngine: RemoteClient {
     }
 
     private func withAutoReconnect<T>(
+        restorePreviousPath: Bool = true,
         log: @escaping LogCallback,
         operation: () async throws -> T
     ) async throws -> T {
-        try await ensureConnectedOrReconnect(log: log)
+        try await ensureConnectedOrReconnect(restorePreviousPath: restorePreviousPath, log: log)
         do {
             return try await operation()
         } catch {
@@ -1142,7 +1174,7 @@ public actor FTPClientEngine: RemoteClient {
             }
             log(.info, "检测到连接已断开（\(error.localizedDescription)），正在自动重连...")
             try? await Task.sleep(for: .milliseconds(150))
-            try await reconnectPreservingSession(log: log)
+            try await reconnectPreservingSession(restorePreviousPath: restorePreviousPath, log: log)
             return try await operation()
         }
     }
@@ -1474,9 +1506,11 @@ public actor FTPClientEngine: RemoteClient {
         cmd.append(primaryBytes)
         let firstReply = try sendCommandBytes(cmd, display: "CWD \(normalized)", on: stream, encoding: &encoding, timeoutMs: timeoutMs, log: log)
         if (500...599).contains(firstReply.code) && normalized.utf8.contains(where: { $0 >= 0x80 }) {
-            let fallbacks: [RemoteEncodingOption] = [.utf8, .gb18030, .big5, .shiftJIS, .eucKR]
+            let commonFallbacks: [RemoteEncodingOption] = [.utf8, .gb18030]
+            let secondaryFallbacks: [RemoteEncodingOption] = [.big5, .shiftJIS, .eucKR]
+            let allFallbacks: [RemoteEncodingOption] = commonFallbacks + secondaryFallbacks
             var tried: [Data] = [primaryBytes]
-            for altEnc in fallbacks where altEnc != primaryEnc {
+            for altEnc in commonFallbacks where altEnc != primaryEnc {
                 guard let altBytes = normalized.data(using: altEnc.stringEncoding), !tried.contains(altBytes) else { continue }
                 tried.append(altBytes)
                 var altCmd = Data("CWD ".utf8)
@@ -1489,12 +1523,12 @@ public actor FTPClientEngine: RemoteClient {
                 }
             }
 
-            // Mixed-encoding directory tree fallback (e.g. /<GBK parent>/<UTF-8 child>).
+            // Mixed-encoding directory tree fallback (e.g. /<GBK parent>/<UTF-8 child>) right after UTF-8/GB18030 full-path attempts.
             let segments = normalized.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
             if segments.count >= 2 {
                 let rootReply = try sendCommand("CWD /", on: stream, encoding: &encoding, timeoutMs: timeoutMs, log: log)
                 if (200...299).contains(rootReply.code) {
-                    let orderedEncs = [primaryEnc] + fallbacks.filter { $0 != primaryEnc }
+                    let orderedEncs = [primaryEnc] + allFallbacks.filter { $0 != primaryEnc }
                     var lastGoodReply: FTPReply?
                     var allSucceeded = true
                     for seg in segments {
@@ -1521,6 +1555,19 @@ public actor FTPClientEngine: RemoteClient {
                     if allSucceeded, let lastGoodReply {
                         return lastGoodReply
                     }
+                }
+            }
+
+            for altEnc in secondaryFallbacks where altEnc != primaryEnc {
+                guard let altBytes = normalized.data(using: altEnc.stringEncoding), !tried.contains(altBytes) else { continue }
+                tried.append(altBytes)
+                var altCmd = Data("CWD ".utf8)
+                altCmd.append(altBytes)
+                let altReply = try sendCommandBytes(altCmd, display: "CWD \(normalized) [\(altEnc.shortLabel)]", on: stream, encoding: &encoding, timeoutMs: timeoutMs, log: log)
+                if (200...299).contains(altReply.code) {
+                    encoding = altEnc
+                    diag.activeEncoding = altEnc
+                    return altReply
                 }
             }
         }

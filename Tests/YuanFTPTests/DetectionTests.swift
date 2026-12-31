@@ -317,4 +317,26 @@ struct DetectionTests {
         }
         #expect(cursor == total)
     }
+
+    @Test func normalizeRemotePathPreservesTrailingSpacesAndMLSDParsesSymlinkDirs() {
+        #expect(ListingParser.normalizeRemotePath("   ") == "/")
+        #expect(ListingParser.normalizeRemotePath("\r\n") == "/")
+        #expect(ListingParser.normalizeRemotePath("/课程/第1周 ") == "/课程/第1周 ")
+        #expect(ListingParser.normalizeRemotePath("/课程/第1周 /") == "/课程/第1周 ")
+        #expect(ListingParser.normalizeRemotePath("docs/folder ") == "/docs/folder ")
+
+        let mlsdRaw = """
+        type=OS.unix=slink;perm=el;modify=20261229080000; linkdir\r
+        type=OS.unix=slink;perm=r;modify=20261229080000; linkfile\r
+        type=dir;modify=20261229080000; realdir\r
+        type=file;size=42;modify=20261229080000; a.txt\r
+        """.data(using: .utf8)!
+        let parsed = ListingParser.parse(rawData: mlsdRaw, currentPath: "/", isMLSD: true)
+        let linkDir = parsed.items.first { $0.name == "linkdir" }
+        let linkFile = parsed.items.first { $0.name == "linkfile" }
+        #expect(linkDir?.isSymlink == true)
+        #expect(linkDir?.isDirectory == true)
+        #expect(linkFile?.isSymlink == true)
+        #expect(linkFile?.isDirectory == false)
+    }
 }

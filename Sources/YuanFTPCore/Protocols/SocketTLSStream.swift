@@ -303,12 +303,12 @@ public final class SocketTLSStream: @unchecked Sendable {
         }
     }
 
-    /// Slices blocking `poll()` waits into <=200ms increments so task cancellation aborts promptly.
+    /// Slices blocking `poll()` waits into <=50ms increments so task cancellation aborts promptly.
     private func waitForSocket(isWrite: Int32, remainingMs: Int32) throws -> Int32 {
         var left = max(0, remainingMs)
         while left > 0 {
             if cancelFlag?.isCancelled == true { throw CancellationError() }
-            let slice = min(left, 200)
+            let slice = min(left, 50)
             let pr = yuan_poll_fd(fd, isWrite, slice)
             if cancelFlag?.isCancelled == true { throw CancellationError() }
             if pr != 0 { return pr }

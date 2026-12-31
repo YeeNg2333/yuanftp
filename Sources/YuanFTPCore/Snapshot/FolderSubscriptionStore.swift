@@ -12,6 +12,9 @@ public struct SubscribedFolder: Codable, Identifiable, Hashable, Sendable {
     public var subscribedAt: Date
     public var lastCheckedAt: Date?
     public var lastChangeCount: Int
+    public var lastScannedDirectoryCount: Int
+    public var lastScannedFileCount: Int
+    public var lastCheckWasComplete: Bool
 
     public init(
         serverKey: String,
@@ -20,7 +23,10 @@ public struct SubscribedFolder: Codable, Identifiable, Hashable, Sendable {
         folderName: String? = nil,
         subscribedAt: Date = Date(),
         lastCheckedAt: Date? = nil,
-        lastChangeCount: Int = 0
+        lastChangeCount: Int = 0,
+        lastScannedDirectoryCount: Int = 0,
+        lastScannedFileCount: Int = 0,
+        lastCheckWasComplete: Bool = false
     ) {
         let normalized = ListingParser.normalizeRemotePath(path)
         self.serverKey = serverKey
@@ -36,6 +42,29 @@ public struct SubscribedFolder: Codable, Identifiable, Hashable, Sendable {
         self.subscribedAt = subscribedAt
         self.lastCheckedAt = lastCheckedAt
         self.lastChangeCount = lastChangeCount
+        self.lastScannedDirectoryCount = lastScannedDirectoryCount
+        self.lastScannedFileCount = lastScannedFileCount
+        self.lastCheckWasComplete = lastCheckWasComplete
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case serverKey, serverDisplayName, path, folderName, subscribedAt
+        case lastCheckedAt, lastChangeCount
+        case lastScannedDirectoryCount, lastScannedFileCount, lastCheckWasComplete
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.serverKey = try c.decode(String.self, forKey: .serverKey)
+        self.serverDisplayName = try c.decode(String.self, forKey: .serverDisplayName)
+        self.path = try c.decode(String.self, forKey: .path)
+        self.folderName = try c.decode(String.self, forKey: .folderName)
+        self.subscribedAt = try c.decode(Date.self, forKey: .subscribedAt)
+        self.lastCheckedAt = try c.decodeIfPresent(Date.self, forKey: .lastCheckedAt)
+        self.lastChangeCount = try c.decodeIfPresent(Int.self, forKey: .lastChangeCount) ?? 0
+        self.lastScannedDirectoryCount = try c.decodeIfPresent(Int.self, forKey: .lastScannedDirectoryCount) ?? 0
+        self.lastScannedFileCount = try c.decodeIfPresent(Int.self, forKey: .lastScannedFileCount) ?? 0
+        self.lastCheckWasComplete = try c.decodeIfPresent(Bool.self, forKey: .lastCheckWasComplete) ?? (self.lastCheckedAt != nil)
     }
 }
 
@@ -47,6 +76,10 @@ public struct SubscribedFolderCheckResult: Identifiable, Sendable {
     public var errorMessage: String?
     public var subpathDiffs: [SubfolderUpdateSummary]
     public var rawScannedSnapshots: [String: [RemoteItem]]
+    public var scannedDirectoryCount: Int
+    public var scannedFileCount: Int
+    public var failedPaths: [String]
+    public var isTruncated: Bool
 
     public init(
         subscription: SubscribedFolder,
@@ -54,7 +87,11 @@ public struct SubscribedFolderCheckResult: Identifiable, Sendable {
         isFirstBaseline: Bool = false,
         errorMessage: String? = nil,
         subpathDiffs: [SubfolderUpdateSummary] = [],
-        rawScannedSnapshots: [String: [RemoteItem]] = [:]
+        rawScannedSnapshots: [String: [RemoteItem]] = [:],
+        scannedDirectoryCount: Int? = nil,
+        scannedFileCount: Int? = nil,
+        failedPaths: [String] = [],
+        isTruncated: Bool = false
     ) {
         self.subscription = subscription
         self.checkedAt = checkedAt
@@ -62,6 +99,16 @@ public struct SubscribedFolderCheckResult: Identifiable, Sendable {
         self.errorMessage = errorMessage
         self.subpathDiffs = subpathDiffs
         self.rawScannedSnapshots = rawScannedSnapshots
+        self.scannedDirectoryCount = scannedDirectoryCount ?? rawScannedSnapshots.count
+        if let scannedFileCount {
+            self.scannedFileCount = scannedFileCount
+        } else {
+            self.scannedFileCount = rawScannedSnapshots.values.reduce(0) { sum, items in
+                sum + items.reduce(0) { $0 + ($1.isDirectory ? 0 : 1) }
+            }
+        }
+        self.failedPaths = failedPaths
+        self.isTruncated = isTruncated
     }
 
     public var changedFiles: [RemoteItem] {
@@ -97,8 +144,16 @@ public struct SubscribedFolderCheckResult: Identifiable, Sendable {
         totalChangeCount > 0
     }
 
+    public var isComplete: Bool {
+        errorMessage == nil && failedPaths.isEmpty && !isTruncated && scannedDirectoryCount > 0
+    }
+
+    public var hasIncompleteWarning: Bool {
+        !isComplete
+    }
+
     public var hasNotableAlert: Bool {
-        hasChanges || errorMessage != nil
+        hasChanges || hasIncompleteWarning
     }
 }
 
@@ -223,6 +278,9 @@ public final class FolderSubscriptionStore: @unchecked Sendable {
         path: String,
         checkedAt: Date,
         changeCount: Int,
+        scannedDirectoryCount: Int? = nil,
+        scannedFileCount: Int? = nil,
+        isComplete: Bool = true,
         persist: Bool = false
     ) {
         let key = DirectorySnapshotStore.makeKey(serverKey: serverKey, path: path)
@@ -233,6 +291,13 @@ public final class FolderSubscriptionStore: @unchecked Sendable {
         }
         existing.lastCheckedAt = checkedAt
         existing.lastChangeCount = changeCount
+        if let scannedDirectoryCount {
+            existing.lastScannedDirectoryCount = scannedDirectoryCount
+        }
+        if let scannedFileCount {
+            existing.lastScannedFileCount = scannedFileCount
+        }
+        existing.lastCheckWasComplete = isComplete
         entries[key] = existing
         mutationGeneration &+= 1
         lock.unlock()

@@ -539,6 +539,22 @@ extension L10n {
         "sub.recheckAllServersBtn": "刷新全部站点",
         "sub.launchCheckingProgress": "正在后台刷新全部已订阅站点...",
         "sub.toastLaunchUpdates": "启动检查完成：发现 %d 个已订阅文件夹有更新",
-        "sub.toastLaunchAllClean": "启动检查完成：%d 个已订阅文件夹暂无变动"
+        "sub.toastLaunchAllClean": "启动检查完成：%d 个已订阅文件夹暂无变动",
+        "sub.progressLiveFormat": "正在逐个检查 (%d/%d)：%@ · 已扫描 %d 个目录",
+        "sub.toastAllCleanVerified": "已完整检查 %d 个订阅文件夹（共 %d 个目录）：暂无更新",
+        "sub.toastBaselineReadyVerified": "已完整扫描 %d 个订阅文件夹（共 %d 个目录）并建立初始基线",
+        "sub.toastLaunchAllCleanVerified": "订阅检查完成：已完整检查 %d 个订阅文件夹（共 %d 个目录），暂无更新",
+        "sub.toastIncomplete": "有 %d 个订阅文件夹未完整检查（连接受限或子目录异常），请打开铃铛重试",
+        "sub.summaryAllCleanVerified": "全部检查完毕：共 %d 个订阅（递归核对 %d 个目录 / %d 个文件），暂无更新",
+        "sub.summaryHasUpdates": "检查完毕：%d 个订阅文件夹检测到更新（已递归核对 %d 个目录）",
+        "sub.summaryIncomplete": "%d 个订阅文件夹未完成全部子目录检查，未完成项不会标记为暂无更新",
+        "sub.rowVerifiedStats": "已完整检查 %d 个目录 · %d 个文件",
+        "sub.rowIncompleteStats": "未完整检查：已扫 %d 个目录，%d 个子目录读取失败",
+        "sub.statusPendingCheck": "待检查",
+        "sub.statusIncomplete": "未完整检查",
+        "sub.errConnectLimited": "连接受限（服务器限制并发连接数），将在空闲时或单连接模式下重试",
+        "sub.rowScanningLive": "正在递归检查子目录（已扫 %d 个目录）· 当前：%@",
+        "sub.rowQueuedWaiting": "排队等待中（待前一个订阅文件夹全部检查完毕后开始）",
+        "sub.bannerViewList": "查看订阅列表"
     ]
 }

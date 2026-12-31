@@ -1084,3 +1084,921 @@ private final class MockS3Server: @unchecked Sendable {
         }
     }
 }
+
+// MARK: - SubscriptionScanner Integration Tests
+
+extension ProtocolIntegrationTests {
+    @Test func subscriptionScannerRecursivelyFindsDeepChildUpdatesSameSessionAndRecoversFrom421() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("yuanftp_sub_deep_\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let initialTree: [String: [MockTreeEntry]] = [
+            "/": [.dir("root")],
+            "/root": [.dir("a")],
+            "/root/a": [.dir("b")],
+            "/root/a/b": [.dir("c")],
+            "/root/a/b/c": [.file("old.txt", size: 12, mtime: "20261228080000")]
+        ]
+        let server = try MockTreeFTPServer(tree: initialTree)
+        defer { server.stop() }
+
+        let profile = ConnectionProfile(
+            name: "DeepTreeFTP",
+            protocolType: .ftp,
+            host: "127.0.0.1",
+            port: Int(server.port),
+            username: "ops",
+            isAnonymous: false,
+            initialPath: "/",
+            preferredEncoding: .utf8,
+            ftpTransferMode: .passiveOnly
+        )
+        let snapStore = DirectorySnapshotStore(storageURL: dir.appendingPathComponent("snapshots.json"))
+        let subStore = FolderSubscriptionStore(storageURL: dir.appendingPathComponent("subs.json"))
+        let idxStore = RemoteSearchIndexStore(directoryURL: dir.appendingPathComponent("idx"))
+        let sub = subStore.subscribe(serverKey: profile.snapshotServerKey, serverDisplayName: profile.name, path: "/root", folderName: "root")
+
+        // Pass 1: Initial baseline across depth 0..4 in the same session.
+        let baselineOutcome = await SubscriptionScanner.scanServer(
+            profile: profile,
+            workerProfile: profile,
+            secret: "pass123",
+            subscriptions: [sub],
+            encodingOverride: .utf8,
+            timeoutSeconds: 5,
+            maxWorkers: 2,
+            maxDepth: 6,
+            snapshotStore: snapStore,
+            subscriptionStore: subStore,
+            remoteIndexStore: idxStore
+        )
+        #expect(baselineOutcome.results.count == 1)
+        #expect(baselineOutcome.results[0].isFirstBaseline)
+        #expect(!baselineOutcome.results[0].hasChanges)
+
+        // Mutate server: add file inside depth-3 dir AND create brand-new nested subfolder tree!
+        // Also drop the first attempt to "/root/a/b/c" with 421 to verify depth-agnostic retry/reconnect.
+        var updatedTree = initialTree
+        updatedTree["/root/a/b/c"] = [
+            .file("old.txt", size: 12, mtime: "20261228080000"),
+            .file("deep_new.pdf", size: 4096, mtime: "20261229100000"),
+            .dir("new_folder")
+        ]
+        updatedTree["/root/a/b/c/new_folder"] = [
+            .file("inside_new.txt", size: 256, mtime: "20261229100000")
+        ]
+        server.setTree(updatedTree)
+        server.setDrop421Once(path: "/root/a/b/c")
+
+        let checkOutcome = await SubscriptionScanner.scanServer(
+            profile: profile,
+            workerProfile: profile,
+            secret: "pass123",
+            subscriptions: [sub],
+            encodingOverride: .utf8,
+            timeoutSeconds: 5,
+            maxWorkers: 2,
+            maxDepth: 6,
+            snapshotStore: snapStore,
+            subscriptionStore: subStore,
+            remoteIndexStore: idxStore
+        )
+        #expect(checkOutcome.results.count == 1)
+        let res = checkOutcome.results[0]
+        #expect(res.hasChanges)
+        let changedNames = Set(res.changedFiles.map(\.name))
+        #expect(changedNames.contains("deep_new.pdf"))
+        #expect(changedNames.contains("inside_new.txt"))
+        #expect(checkOutcome.changeCountByFolder["/root", default: 0] >= 3)
+        #expect(checkOutcome.changeCountByFolder["/", default: 0] >= 3)
+    }
+
+    @Test func subscriptionScannerParallelWorkersAccelerateScanAndFallbackOn1SlotServer() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("yuanftp_sub_par_\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        var tree: [String: [MockTreeEntry]] = ["/": [.dir("courses")]]
+        var courseDirs: [MockTreeEntry] = []
+        for i in 0..<12 {
+            let d = String(format: "d%02d", i)
+            courseDirs.append(.dir(d))
+            tree["/courses/\(d)"] = [.file("file_\(i).bin", size: 100, mtime: "20261228080000")]
+        }
+        tree["/courses"] = courseDirs
+
+        let server = try MockTreeFTPServer(tree: tree, perListingDelayMs: 45)
+        defer { server.stop() }
+
+        let profile = ConnectionProfile(
+            name: "ParallelTreeFTP",
+            protocolType: .ftp,
+            host: "127.0.0.1",
+            port: Int(server.port),
+            username: "ops",
+            isAnonymous: false,
+            initialPath: "/",
+            preferredEncoding: .utf8,
+            ftpTransferMode: .passiveOnly
+        )
+        let snap1 = DirectorySnapshotStore(storageURL: dir.appendingPathComponent("s1.json"))
+        let sub1 = FolderSubscriptionStore(storageURL: dir.appendingPathComponent("sub1.json"))
+        let idx1 = RemoteSearchIndexStore(directoryURL: dir.appendingPathComponent("idx1"))
+        let sEntry1 = sub1.subscribe(serverKey: profile.snapshotServerKey, serverDisplayName: profile.name, path: "/courses", folderName: "courses")
+
+        let t1Start = CFAbsoluteTimeGetCurrent()
+        let serialOutcome = await SubscriptionScanner.scanServer(
+            profile: profile,
+            workerProfile: profile,
+            secret: "pass123",
+            subscriptions: [sEntry1],
+            encodingOverride: .utf8,
+            timeoutSeconds: 5,
+            maxWorkers: 1,
+            maxDepth: 4,
+            snapshotStore: snap1,
+            subscriptionStore: sub1,
+            remoteIndexStore: idx1
+        )
+        let serialMs = (CFAbsoluteTimeGetCurrent() - t1Start) * 1000.0
+        #expect(serialOutcome.results.count == 1)
+        #expect(serialOutcome.results[0].rawScannedSnapshots.count == 13)
+
+        let snap4 = DirectorySnapshotStore(storageURL: dir.appendingPathComponent("s4.json"))
+        let sub4 = FolderSubscriptionStore(storageURL: dir.appendingPathComponent("sub4.json"))
+        let idx4 = RemoteSearchIndexStore(directoryURL: dir.appendingPathComponent("idx4"))
+        let sEntry4 = sub4.subscribe(serverKey: profile.snapshotServerKey, serverDisplayName: profile.name, path: "/courses", folderName: "courses")
+
+        let t4Start = CFAbsoluteTimeGetCurrent()
+        let parallelOutcome = await SubscriptionScanner.scanServer(
+            profile: profile,
+            workerProfile: profile,
+            secret: "pass123",
+            subscriptions: [sEntry4],
+            encodingOverride: .utf8,
+            timeoutSeconds: 5,
+            maxWorkers: 4,
+            maxDepth: 4,
+            snapshotStore: snap4,
+            subscriptionStore: sub4,
+            remoteIndexStore: idx4
+        )
+        let parallelMs = (CFAbsoluteTimeGetCurrent() - t4Start) * 1000.0
+        let speedup = serialMs / max(1.0, parallelMs)
+        print(String(format: "[BENCH] SubscriptionScanner 13 dirs (45ms/dir): serial=%.1fms parallel(4w)=%.1fms speedup=%.2fx", serialMs, parallelMs, speedup))
+        #expect(parallelOutcome.results.count == 1)
+        #expect(parallelOutcome.results[0].rawScannedSnapshots.count == 13)
+        #expect(parallelMs < serialMs * 0.65)
+
+        // Now verify strict 1-slot server gracefully falls back without losing any directory.
+        let oneSlotServer = try MockTreeFTPServer(tree: tree, perListingDelayMs: 5, maxConnections: 1)
+        defer { oneSlotServer.stop() }
+        let oneProfile = ConnectionProfile(
+            name: "OneSlotFTP",
+            protocolType: .ftp,
+            host: "127.0.0.1",
+            port: Int(oneSlotServer.port),
+            username: "ops",
+            isAnonymous: false,
+            initialPath: "/",
+            preferredEncoding: .utf8,
+            ftpTransferMode: .passiveOnly
+        )
+        let snapOne = DirectorySnapshotStore(storageURL: dir.appendingPathComponent("sone.json"))
+        let subOne = FolderSubscriptionStore(storageURL: dir.appendingPathComponent("subone.json"))
+        let idxOne = RemoteSearchIndexStore(directoryURL: dir.appendingPathComponent("idxone"))
+        let sEntryOne = subOne.subscribe(serverKey: oneProfile.snapshotServerKey, serverDisplayName: oneProfile.name, path: "/courses", folderName: "courses")
+        let oneOutcome = await SubscriptionScanner.scanServer(
+            profile: oneProfile,
+            workerProfile: oneProfile,
+            secret: "pass123",
+            subscriptions: [sEntryOne],
+            encodingOverride: .utf8,
+            timeoutSeconds: 3,
+            maxWorkers: 4,
+            maxDepth: 4,
+            snapshotStore: snapOne,
+            subscriptionStore: subOne,
+            remoteIndexStore: idxOne
+        )
+        #expect(oneOutcome.results.count == 1)
+        #expect(oneOutcome.results[0].rawScannedSnapshots.count == 13)
+        #expect(oneOutcome.hitSingleSlotLimit)
+    }
+
+    @Test func subscriptionScannerS3BulkPrefixFindsDeepUpdatesInSingleSweep() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("yuanftp_sub_s3_\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let s3Server = try MockDeepS3Server(objects: [
+            ("team/a/b/c/spec.md", 120, "2026-12-28T08:00:00.000Z")
+        ])
+        defer { s3Server.stop() }
+
+        let profile = ConnectionProfile(
+            name: "DeepS3",
+            protocolType: .s3,
+            initialPath: "/",
+            s3Endpoint: "http://127.0.0.1:\(s3Server.port)",
+            s3Region: "us-east-1",
+            s3Bucket: "archive",
+            s3AccessKeyID: "AKIAIOSFODNN7EXAMPLE"
+        )
+        let snapStore = DirectorySnapshotStore(storageURL: dir.appendingPathComponent("s3_snaps.json"))
+        let subStore = FolderSubscriptionStore(storageURL: dir.appendingPathComponent("s3_subs.json"))
+        let idxStore = RemoteSearchIndexStore(directoryURL: dir.appendingPathComponent("s3_idx"))
+        let sub = subStore.subscribe(serverKey: profile.snapshotServerKey, serverDisplayName: profile.name, path: "/team", folderName: "team")
+
+        let pass1 = await SubscriptionScanner.scanServer(
+            profile: profile,
+            workerProfile: profile,
+            secret: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+            subscriptions: [sub],
+            encodingOverride: .utf8,
+            timeoutSeconds: 5,
+            maxWorkers: 4,
+            maxDepth: 6,
+            snapshotStore: snapStore,
+            subscriptionStore: subStore,
+            remoteIndexStore: idxStore
+        )
+        #expect(pass1.results.count == 1)
+        #expect(pass1.results[0].isFirstBaseline)
+        #expect(!pass1.results[0].hasChanges)
+
+        s3Server.resetRequestCount()
+        s3Server.setObjects([
+            ("team/a/b/c/spec.md", 120, "2026-12-28T08:00:00.000Z"),
+            ("team/a/b/c/new_deep.bin", 999, "2026-12-29T12:00:00.000Z")
+        ])
+
+        let pass2 = await SubscriptionScanner.scanServer(
+            profile: profile,
+            workerProfile: profile,
+            secret: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+            subscriptions: [sub],
+            encodingOverride: .utf8,
+            timeoutSeconds: 5,
+            maxWorkers: 4,
+            maxDepth: 6,
+            snapshotStore: snapStore,
+            subscriptionStore: subStore,
+            remoteIndexStore: idxStore
+        )
+        #expect(pass2.results.count == 1)
+        #expect(pass2.results[0].hasChanges)
+        #expect(pass2.results[0].changedFiles.map(\.name) == ["new_deep.bin"])
+        // Single-sweep bulk ListObjectsV2 (1 connect check + 1 flat crawl).
+        #expect(s3Server.requestCount <= 2)
+    }
+
+    @Test func subscriptionScannerStrict1SlotMultipleSubscriptionsChecksOneByOneCompletely() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("yuanftp_sub_1slot_\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let baseTree: [String: [MockTreeEntry]] = [
+            "/": [.dir("sub1"), .dir("sub2"), .dir("sub3")],
+            "/sub1": [.dir("a")],
+            "/sub1/a": [.dir("b")],
+            "/sub1/a/b": [.file("f1.txt", size: 10, mtime: "20261228080000")],
+            "/sub2": [.dir("x")],
+            "/sub2/x": [.dir("y")],
+            "/sub2/x/y": [.dir("z")],
+            "/sub2/x/y/z": [.file("f2.txt", size: 20, mtime: "20261228080000")],
+            "/sub3": [.file("f3.txt", size: 30, mtime: "20261228080000")]
+        ]
+        // Strict single-connection server (`maxConnections: 1`).
+        let server = try MockTreeFTPServer(tree: baseTree, perListingDelayMs: 10, maxConnections: 1)
+        defer { server.stop() }
+
+        let profile = ConnectionProfile(
+            name: "Strict1Slot",
+            protocolType: .ftp,
+            host: "127.0.0.1",
+            port: Int(server.port),
+            username: "ops",
+            isAnonymous: false,
+            initialPath: "/",
+            preferredEncoding: .utf8,
+            ftpTransferMode: .passiveOnly
+        )
+        let snapStore = DirectorySnapshotStore(storageURL: dir.appendingPathComponent("snaps.json"))
+        let subStore = FolderSubscriptionStore(storageURL: dir.appendingPathComponent("subs.json"))
+        let idxStore = RemoteSearchIndexStore(directoryURL: dir.appendingPathComponent("idx"))
+
+        let s1 = subStore.subscribe(serverKey: profile.snapshotServerKey, serverDisplayName: profile.name, path: "/sub1", folderName: "sub1")
+        let s2 = subStore.subscribe(serverKey: profile.snapshotServerKey, serverDisplayName: profile.name, path: "/sub2", folderName: "sub2")
+        let s3 = subStore.subscribe(serverKey: profile.snapshotServerKey, serverDisplayName: profile.name, path: "/sub3", folderName: "sub3")
+
+        final class CompletedOrderBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var items: [String] = []
+            func append(_ path: String) {
+                lock.lock(); items.append(path); lock.unlock()
+            }
+            var values: [String] {
+                lock.lock(); defer { lock.unlock() }; return items
+            }
+        }
+        let completedOrder = CompletedOrderBox()
+
+        // Pass 1: baseline all 3 strictly one by one on 1 connection.
+        let baseline = await SubscriptionScanner.scanServer(
+            profile: profile,
+            workerProfile: profile,
+            secret: "pass123",
+            subscriptions: [s1, s2, s3],
+            encodingOverride: .utf8,
+            timeoutSeconds: 5,
+            maxWorkers: 1,
+            maxDepth: 64,
+            forceSingleConnection: true,
+            snapshotStore: snapStore,
+            subscriptionStore: subStore,
+            remoteIndexStore: idxStore,
+            onSubscriptionCompleted: { result, _ in
+                completedOrder.append(result.subscription.path)
+            }
+        )
+        #expect(completedOrder.values == ["/sub1", "/sub2", "/sub3"])
+        #expect(baseline.results.count == 3)
+        #expect(baseline.results.allSatisfy { $0.isComplete })
+        #expect(baseline.results[0].scannedDirectoryCount == 3)
+        #expect(baseline.results[1].scannedDirectoryCount == 4)
+        #expect(baseline.results[2].scannedDirectoryCount == 1)
+
+        // Mutate deep child in /sub2 AND inject mid-crawl 421 drop on /sub2/x/y/z.
+        var mutated = baseTree
+        mutated["/sub2/x/y/z"] = [
+            .file("f2.txt", size: 20, mtime: "20261228080000"),
+            .file("f2_updated.pdf", size: 512, mtime: "20261229120000")
+        ]
+        server.setTree(mutated)
+        server.setDrop421Once(path: "/sub2/x/y/z")
+
+        let recheck = await SubscriptionScanner.scanServer(
+            profile: profile,
+            workerProfile: profile,
+            secret: "pass123",
+            subscriptions: [s1, s2, s3],
+            encodingOverride: .utf8,
+            timeoutSeconds: 5,
+            maxWorkers: 1,
+            maxDepth: 64,
+            forceSingleConnection: true,
+            snapshotStore: snapStore,
+            subscriptionStore: subStore,
+            remoteIndexStore: idxStore
+        )
+        #expect(recheck.results.count == 3)
+        #expect(recheck.results.allSatisfy { $0.isComplete })
+        #expect(!recheck.results[0].hasChanges)
+        #expect(recheck.results[1].hasChanges)
+        #expect(recheck.results[1].changedFiles.map(\.name) == ["f2_updated.pdf"])
+        #expect(!recheck.results[2].hasChanges)
+    }
+
+    @Test func subscriptionScannerNeverReportsCleanWhenAnyChildSubfolderFails() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("yuanftp_sub_failchild_\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // "/root" lists "sub_ok" and "sub_broken", but "sub_broken" is absent from tree map so server returns 550.
+        let tree: [String: [MockTreeEntry]] = [
+            "/": [.dir("root")],
+            "/root": [.dir("sub_ok"), .dir("sub_broken")],
+            "/root/sub_ok": [.file("a.txt", size: 5, mtime: "20261228080000")]
+        ]
+        let server = try MockTreeFTPServer(tree: tree)
+        defer { server.stop() }
+
+        let profile = ConnectionProfile(
+            name: "BrokenChildFTP",
+            protocolType: .ftp,
+            host: "127.0.0.1",
+            port: Int(server.port),
+            username: "ops",
+            isAnonymous: false,
+            initialPath: "/",
+            preferredEncoding: .utf8,
+            ftpTransferMode: .passiveOnly
+        )
+        let snapStore = DirectorySnapshotStore(storageURL: dir.appendingPathComponent("snaps.json"))
+        let subStore = FolderSubscriptionStore(storageURL: dir.appendingPathComponent("subs.json"))
+        let idxStore = RemoteSearchIndexStore(directoryURL: dir.appendingPathComponent("idx"))
+        let sub = subStore.subscribe(serverKey: profile.snapshotServerKey, serverDisplayName: profile.name, path: "/root", folderName: "root")
+
+        let outcome = await SubscriptionScanner.scanServer(
+            profile: profile,
+            workerProfile: profile,
+            secret: "pass123",
+            subscriptions: [sub],
+            encodingOverride: .utf8,
+            timeoutSeconds: 5,
+            maxWorkers: 2,
+            maxDepth: 10,
+            snapshotStore: snapStore,
+            subscriptionStore: subStore,
+            remoteIndexStore: idxStore
+        )
+        #expect(outcome.results.count == 1)
+        let res = outcome.results[0]
+        #expect(!res.isComplete)
+        #expect(res.hasIncompleteWarning)
+        #expect(res.hasNotableAlert)
+        #expect(res.failedPaths == ["/root/sub_broken"])
+        #expect(res.scannedDirectoryCount == 2)
+        #expect(subStore.subscriptions(for: profile.snapshotServerKey).first?.lastCheckWasComplete == false)
+    }
+
+    @Test func ftpTentativeASCIISubfolderPreservesConfirmedGBKSessionEncoding() async throws {
+        let gbkEnc = RemoteEncodingOption.gb18030.stringEncoding
+        let server = try MockFTPServer(encoding: gbkEnc)
+        defer { server.stop() }
+
+        let profile = ConnectionProfile(
+            name: "MockGBKAsciiPreservation",
+            protocolType: .ftp,
+            host: "127.0.0.1",
+            port: Int(server.port),
+            username: "ops",
+            isAnonymous: false,
+            initialPath: "/",
+            preferredEncoding: .auto,
+            ftpTransferMode: .passiveOnly
+        )
+        let client = FTPClientEngine(profile: profile, timeoutSeconds: 5)
+        _ = try await client.connect(secret: "pass123") { _, _ in }
+
+        // First listing detects GB18030 from Chinese filenames.
+        let gbkListing = try await client.listDirectory(path: "/", encodingOverride: .auto) { _, _ in }
+        #expect(gbkListing.diagnostics.activeEncoding == .gb18030)
+        #expect(!gbkListing.diagnostics.isEncodingTentativeASCII)
+
+        // Second listing returns pure ASCII ("direct_file.txt" via MLSD) -> must keep confirmed GB18030!
+        let asciiListing = try await client.listDirectoryForIndex(path: "/业务共享", encodingOverride: .auto) { _, _ in }
+        #expect(asciiListing.diagnostics.activeEncoding == .gb18030)
+        #expect(!asciiListing.diagnostics.isEncodingTentativeASCII)
+        let diag = await client.diagnostics
+        #expect(diag.activeEncoding == .gb18030)
+
+        await client.disconnect()
+    }
+
+    @Test func subscriptionScannerConnectedModeFallsBackImmediatelyOn1SlotServerWithoutLosingSubfolders() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("yuanftp_sub_conn1slot_\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let tree: [String: [MockTreeEntry]] = [
+            "/": [.dir("sub1"), .dir("sub2"), .dir("sub3")],
+            "/sub1": [.dir("week 1 ")],
+            "/sub1/week 1 ": [.file("note.txt", size: 12, mtime: "20261228080000")],
+            "/sub2": [.dir("deep")],
+            "/sub2/deep": [.file("doc.pdf", size: 24, mtime: "20261228080000")],
+            "/sub3": [.file("end.txt", size: 36, mtime: "20261228080000")]
+        ]
+        // Strictly 1 connection allowed; `mainClient` already holds the sole slot!
+        let server = try MockTreeFTPServer(tree: tree, perListingDelayMs: 5, maxConnections: 1)
+        defer { server.stop() }
+
+        let profile = ConnectionProfile(
+            name: "Connected1SlotFTP",
+            protocolType: .ftp,
+            host: "127.0.0.1",
+            port: Int(server.port),
+            username: "ops",
+            isAnonymous: false,
+            initialPath: "/",
+            preferredEncoding: .utf8,
+            ftpTransferMode: .passiveOnly
+        )
+        let mainClient = FTPClientEngine(profile: profile, timeoutSeconds: 3)
+        _ = try await mainClient.connect(secret: "pass123") { _, _ in }
+
+        let snapStore = DirectorySnapshotStore(storageURL: dir.appendingPathComponent("snaps.json"))
+        let subStore = FolderSubscriptionStore(storageURL: dir.appendingPathComponent("subs.json"))
+        let idxStore = RemoteSearchIndexStore(directoryURL: dir.appendingPathComponent("idx"))
+
+        let s1 = subStore.subscribe(serverKey: profile.snapshotServerKey, serverDisplayName: profile.name, path: "/sub1", folderName: "sub1")
+        let s2 = subStore.subscribe(serverKey: profile.snapshotServerKey, serverDisplayName: profile.name, path: "/sub2", folderName: "sub2")
+        let s3 = subStore.subscribe(serverKey: profile.snapshotServerKey, serverDisplayName: profile.name, path: "/sub3", folderName: "sub3")
+
+        // 1. Offline scan while `mainClient` occupies the sole slot must report `connectionLimitMessage`, NOT `folderMissingMessage`.
+        let connLimitMsg = "CONNECTION_LIMITED_SLOT"
+        let missingMsg = "FOLDER_MISSING"
+        let blockedOutcome = await SubscriptionScanner.scanServer(
+            profile: profile,
+            workerProfile: profile,
+            secret: "pass123",
+            subscriptions: [s1],
+            existingClient: nil,
+            encodingOverride: .utf8,
+            timeoutSeconds: 3,
+            maxWorkers: 1,
+            maxDepth: 10,
+            preferSingleConnectionSequential: true,
+            folderMissingMessage: missingMsg,
+            connectionLimitMessage: connLimitMsg,
+            snapshotStore: snapStore,
+            subscriptionStore: subStore,
+            remoteIndexStore: idxStore
+        )
+        #expect(blockedOutcome.results.count == 1)
+        #expect(blockedOutcome.results[0].errorMessage == connLimitMsg)
+        #expect(!blockedOutcome.results[0].isComplete)
+
+        // 2. Connected scan with `preferSingleConnectionSequential: true` falls back immediately onto `mainClient`,
+        // preserves trailing spaces in "/sub1/week 1 ", and verifies all 3 folders 1 -> 2 -> 3 completely.
+        final class OrderBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var list: [String] = []
+            func add(_ p: String) { lock.lock(); list.append(p); lock.unlock() }
+            var values: [String] { lock.lock(); defer { lock.unlock() }; return list }
+        }
+        let order = OrderBox()
+        let outcome = await SubscriptionScanner.scanServer(
+            profile: profile,
+            workerProfile: profile,
+            secret: "pass123",
+            subscriptions: [s1, s2, s3],
+            existingClient: mainClient,
+            canUseMainClient: true,
+            encodingOverride: .utf8,
+            timeoutSeconds: 3,
+            maxWorkers: 1,
+            maxDepth: 64,
+            preferSingleConnectionSequential: true,
+            folderMissingMessage: missingMsg,
+            connectionLimitMessage: connLimitMsg,
+            snapshotStore: snapStore,
+            subscriptionStore: subStore,
+            remoteIndexStore: idxStore,
+            onSubscriptionCompleted: { res, _ in order.add(res.subscription.path) }
+        )
+        #expect(outcome.hitSingleSlotLimit)
+        #expect(outcome.usesSharedSingleChannel)
+        #expect(order.values == ["/sub1", "/sub2", "/sub3"])
+        #expect(outcome.results.count == 3)
+        #expect(outcome.results.allSatisfy { $0.isComplete })
+        #expect(outcome.results[0].scannedDirectoryCount == 2)
+        #expect(outcome.results[0].scannedFileCount == 1)
+        #expect(outcome.results[1].scannedDirectoryCount == 2)
+        #expect(outcome.results[2].scannedDirectoryCount == 1)
+
+        await mainClient.disconnect()
+    }
+
+    @Test func foregroundDirectoryOpenStaysFastDuring1SlotSharedBackgroundIndexing() async throws {
+        let tree: [String: [MockTreeEntry]] = [
+            "/": [.dir("courses")],
+            "/courses": [.dir("d00"), .dir("d01")],
+            "/courses/d00": [.file("idx.txt", size: 10, mtime: "20261228080000")],
+            "/courses/d01": [.file("target.pdf", size: 42, mtime: "20261228080000")]
+        ]
+
+        // 1. Normal 120ms listing: cancelling shared background index mid-flight lets it finish cleanly
+        // inside the 450ms grace window, reusing the SAME warm FTP connection with zero reconnect!
+        let warmServer = try MockTreeFTPServer(tree: tree, perListingDelayMs: 120, maxConnections: 1)
+        defer { warmServer.stop() }
+        let warmProfile = ConnectionProfile(
+            name: "Warm1Slot",
+            protocolType: .ftp,
+            host: "127.0.0.1",
+            port: Int(warmServer.port),
+            username: "ops",
+            isAnonymous: false,
+            initialPath: "/",
+            preferredEncoding: .utf8,
+            ftpTransferMode: .passiveOnly
+        )
+        let warmClient = FTPClientEngine(profile: warmProfile, timeoutSeconds: 5)
+        _ = try await warmClient.connect(secret: "pass123") { _, _ in }
+        #expect(warmServer.connectionCount == 1)
+
+        let bgTask = Task {
+            try await warmClient.listDirectoryForSharedIndex(path: "/courses/d00", encodingOverride: .utf8) { _, _ in }
+        }
+        try? await Task.sleep(for: .milliseconds(30))
+        bgTask.cancel()
+        let fgStart = CFAbsoluteTimeGetCurrent()
+        let fgRes = try await warmClient.listDirectory(path: "/courses/d01", encodingOverride: .utf8) { _, _ in }
+        let fgMs = (CFAbsoluteTimeGetCurrent() - fgStart) * 1000.0
+        _ = try? await bgTask.value
+        print(String(format: "[BENCH] 1-slot warm handoff foreground open: %.1fms, conns=%d", fgMs, warmServer.connectionCount))
+        #expect(warmServer.connectionCount == 1)
+        #expect(fgRes.items.map(\.name) == ["target.pdf"])
+        #expect(fgMs < 450.0)
+        await warmClient.disconnect()
+
+        // 2. Stalled 1500ms listing (> 450ms grace): shared index aborts promptly around ~500ms,
+        // and foreground listDirectory reconnects directly to "/courses/d01" without restoring "/courses/d00".
+        let stallServer = try MockTreeFTPServer(tree: tree, perListingDelayMs: 1500, maxConnections: 1)
+        defer { stallServer.stop() }
+        let stallProfile = ConnectionProfile(
+            name: "Stall1Slot",
+            protocolType: .ftp,
+            host: "127.0.0.1",
+            port: Int(stallServer.port),
+            username: "ops",
+            isAnonymous: false,
+            initialPath: "/",
+            preferredEncoding: .utf8,
+            ftpTransferMode: .passiveOnly
+        )
+        let stallClient = FTPClientEngine(profile: stallProfile, timeoutSeconds: 5)
+        _ = try await stallClient.connect(secret: "pass123") { _, _ in }
+
+        let stallStart = CFAbsoluteTimeGetCurrent()
+        let stallBg = Task {
+            try await stallClient.listDirectoryForSharedIndex(path: "/courses/d00", encodingOverride: .utf8) { _, _ in }
+        }
+        try? await Task.sleep(for: .milliseconds(50))
+        stallBg.cancel()
+        let bgOutcome = try? await stallBg.value
+        let abortElapsedMs = (CFAbsoluteTimeGetCurrent() - stallStart) * 1000.0
+        print(String(format: "[BENCH] 1-slot stalled shared index abort: %.1fms", abortElapsedMs))
+        #expect(bgOutcome == nil)
+        #expect(abortElapsedMs < 1100.0)
+        await stallClient.disconnect()
+    }
+}
+
+private struct MockTreeEntry: Sendable {
+    let name: String
+    let isDirectory: Bool
+    let size: Int64
+    let mtime: String
+
+    static func dir(_ name: String) -> MockTreeEntry {
+        MockTreeEntry(name: name, isDirectory: true, size: 0, mtime: "20261228080000")
+    }
+
+    static func file(_ name: String, size: Int64, mtime: String) -> MockTreeEntry {
+        MockTreeEntry(name: name, isDirectory: false, size: size, mtime: mtime)
+    }
+}
+
+private final class MockTreeFTPServer: @unchecked Sendable {
+    let listenFD: Int32
+    let port: UInt16
+    private let lock = NSLock()
+    private var tree: [String: [MockTreeEntry]]
+    private let perListingDelayMs: Int
+    private let maxConnections: Int?
+    private var activeConnections = 0
+    private var totalAcceptedConnections = 0
+    private var drop421OncePath: String?
+    private var running = true
+
+    var connectionCount: Int {
+        lock.lock(); defer { lock.unlock() }; return totalAcceptedConnections
+    }
+
+    init(
+        tree: [String: [MockTreeEntry]],
+        perListingDelayMs: Int = 0,
+        maxConnections: Int? = nil
+    ) throws {
+        self.tree = tree
+        self.perListingDelayMs = perListingDelayMs
+        self.maxConnections = maxConnections
+        let (fd, p) = try makeBoundTCPListener()
+        self.listenFD = fd
+        self.port = p
+        let q = DispatchQueue(label: "mock.tree.ftp.accept", attributes: .concurrent)
+        q.async { [weak self] in self?.acceptLoop() }
+    }
+
+    func setTree(_ newTree: [String: [MockTreeEntry]]) {
+        lock.lock(); tree = newTree; lock.unlock()
+    }
+
+    func setDrop421Once(path: String?) {
+        lock.lock(); drop421OncePath = path; lock.unlock()
+    }
+
+    func stop() {
+        lock.lock(); running = false; lock.unlock()
+        Darwin.close(listenFD)
+    }
+
+    private func isRunning() -> Bool {
+        lock.lock(); defer { lock.unlock() }; return running
+    }
+
+    private func acceptLoop() {
+        while isRunning() {
+            var addr = sockaddr_in()
+            var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+            let cfd = withUnsafeMutablePointer(to: &addr) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    accept(listenFD, $0, &len)
+                }
+            }
+            if cfd < 0 { break }
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                self?.handleClient(cfd)
+            }
+        }
+    }
+
+    private func handleClient(_ cfd: Int32) {
+        lock.lock()
+        if let maxC = maxConnections, activeConnections >= maxC {
+            lock.unlock()
+            let reject = Data("421 Too many connections.\r\n".utf8)
+            reject.withUnsafeBytes { _ = Darwin.send(cfd, $0.baseAddress, reject.count, 0) }
+            Darwin.close(cfd)
+            return
+        }
+        activeConnections += 1
+        totalAcceptedConnections += 1
+        lock.unlock()
+
+        var dataListenerFD: Int32 = -1
+        defer {
+            if dataListenerFD >= 0 { Darwin.close(dataListenerFD) }
+            Darwin.close(cfd)
+            lock.lock(); activeConnections = max(0, activeConnections - 1); lock.unlock()
+        }
+
+        func sendLine(_ s: String) {
+            let d = Data((s + "\r\n").utf8)
+            d.withUnsafeBytes { _ = Darwin.send(cfd, $0.baseAddress, d.count, 0) }
+        }
+
+        var currentDir = "/"
+        var lineBuf = Data()
+        var chunk = [UInt8](repeating: 0, count: 4096)
+        var keepOpen = true
+        sendLine("220 MockTreeFTP Ready")
+
+        while keepOpen && isRunning() {
+            if let lf = lineBuf.firstIndex(of: 0x0A) {
+                var rawLine = Data(lineBuf[lineBuf.startIndex..<lf])
+                lineBuf.removeSubrange(lineBuf.startIndex...lf)
+                if rawLine.last == 0x0D { rawLine.removeLast() }
+                let line = String(data: rawLine, encoding: .utf8) ?? ""
+                let parts = line.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: false)
+                let verb = String(parts[0]).uppercased()
+                let arg = parts.count > 1 ? String(parts[1]) : ""
+                switch verb {
+                case "USER": sendLine("331 Password required")
+                case "PASS": sendLine("230 Logged in")
+                case "FEAT":
+                    sendLine("211-Extensions:")
+                    sendLine(" UTF8")
+                    sendLine(" MLST Type*;Size*;Modify*;")
+                    sendLine("211 End")
+                case "OPTS", "TYPE":
+                    sendLine("200 OK")
+                case "PWD":
+                    sendLine("257 \"\(currentDir)\" is current directory")
+                case "CWD":
+                    let norm = ListingParser.normalizeRemotePath(arg.hasPrefix("/") ? arg : (currentDir == "/" ? "/\(arg)" : "\(currentDir)/\(arg)"))
+                    lock.lock()
+                    let shouldDrop = (drop421OncePath == norm)
+                    if shouldDrop { drop421OncePath = nil }
+                    let exists = tree[norm] != nil
+                    lock.unlock()
+                    if shouldDrop {
+                        sendLine("421 Idle timeout dropped.")
+                        keepOpen = false
+                    } else if exists {
+                        currentDir = norm
+                        sendLine("250 OK")
+                    } else {
+                        sendLine("550 Not found")
+                    }
+                case "EPSV":
+                    sendLine("502 Disabled")
+                case "PASV":
+                    if dataListenerFD >= 0 { Darwin.close(dataListenerFD) }
+                    if let (dfd, dport) = try? makeBoundTCPListener() {
+                        dataListenerFD = dfd
+                        sendLine("227 Entering Passive Mode (127,0,0,1,\(dport / 256),\(dport % 256))")
+                    }
+                case "MLSD":
+                    let target = arg.isEmpty ? currentDir : ListingParser.normalizeRemotePath(arg)
+                    lock.lock()
+                    let shouldDrop = (drop421OncePath == target)
+                    if shouldDrop { drop421OncePath = nil }
+                    let entries = tree[target]
+                    lock.unlock()
+                    if shouldDrop {
+                        sendLine("421 Dropped during MLSD.")
+                        keepOpen = false
+                        continue
+                    }
+                    guard let entries else {
+                        sendLine("550 Not found")
+                        continue
+                    }
+                    if perListingDelayMs > 0 {
+                        Thread.sleep(forTimeInterval: Double(perListingDelayMs) / 1000.0)
+                    }
+                    sendLine("150 Opening MLSD")
+                    if dataListenerFD >= 0 {
+                        let dfd = accept(dataListenerFD, nil, nil)
+                        if dfd >= 0 {
+                            var body = ""
+                            for e in entries {
+                                if e.isDirectory {
+                                    body += "type=dir;modify=\(e.mtime); \(e.name)\r\n"
+                                } else {
+                                    body += "type=file;size=\(e.size);modify=\(e.mtime); \(e.name)\r\n"
+                                }
+                            }
+                            let payload = Data(body.utf8)
+                            payload.withUnsafeBytes { _ = Darwin.send(dfd, $0.baseAddress, payload.count, 0) }
+                            Darwin.close(dfd)
+                        }
+                        Darwin.close(dataListenerFD)
+                        dataListenerFD = -1
+                    }
+                    sendLine("226 Complete")
+                case "QUIT":
+                    sendLine("221 Bye")
+                    keepOpen = false
+                default:
+                    sendLine("502 Unsupported")
+                }
+                continue
+            }
+            let n = recv(cfd, &chunk, chunk.count, 0)
+            if n <= 0 { break }
+            lineBuf.append(contentsOf: chunk[0..<n])
+        }
+    }
+}
+
+private final class MockDeepS3Server: @unchecked Sendable {
+    let listenFD: Int32
+    let port: UInt16
+    private let lock = NSLock()
+    private var objects: [(key: String, size: Int64, lastModified: String)]
+    private var _requestCount = 0
+    private var running = true
+
+    var requestCount: Int {
+        lock.lock(); defer { lock.unlock() }; return _requestCount
+    }
+
+    init(objects: [(String, Int64, String)]) throws {
+        self.objects = objects
+        let (fd, p) = try makeBoundTCPListener()
+        self.listenFD = fd
+        self.port = p
+        let q = DispatchQueue(label: "mock.deep.s3", attributes: .concurrent)
+        q.async { [weak self] in self?.acceptLoop() }
+    }
+
+    func setObjects(_ objs: [(String, Int64, String)]) {
+        lock.lock(); objects = objs; lock.unlock()
+    }
+
+    func resetRequestCount() {
+        lock.lock(); _requestCount = 0; lock.unlock()
+    }
+
+    func stop() {
+        lock.lock(); running = false; lock.unlock()
+        Darwin.close(listenFD)
+    }
+
+    private func acceptLoop() {
+        while true {
+            lock.lock(); let r = running; lock.unlock()
+            if !r { break }
+            var addr = sockaddr_in()
+            var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+            let cfd = withUnsafeMutablePointer(to: &addr) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    accept(listenFD, $0, &len)
+                }
+            }
+            if cfd < 0 { break }
+            var buf = [UInt8](repeating: 0, count: 8192)
+            _ = recv(cfd, &buf, buf.count, 0)
+            lock.lock()
+            _requestCount += 1
+            let snapshot = objects
+            lock.unlock()
+
+            let contentsXML = snapshot.map { obj in
+                "<Contents><Key>\(obj.key)</Key><Size>\(obj.size)</Size><LastModified>\(obj.lastModified)</LastModified></Contents>"
+            }.joined()
+            let xml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+              <Name>archive</Name>
+              <IsTruncated>false</IsTruncated>
+              \(contentsXML)
+            </ListBucketResult>
+            """
+            let body = Data(xml.utf8)
+            let header = "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+            let pkt = Data(header.utf8) + body
+            pkt.withUnsafeBytes { _ = Darwin.send(cfd, $0.baseAddress, pkt.count, 0) }
+            Darwin.close(cfd)
+        }
+    }
+}

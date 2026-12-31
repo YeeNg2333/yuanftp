@@ -514,6 +514,22 @@ extension L10n {
         "sub.recheckAllServersBtn": "Tout actualiser",
         "sub.launchCheckingProgress": "Actualisation des serveurs abonnés en arrière-plan...",
         "sub.toastLaunchUpdates": "Vérification au lancement : %d dossier(s) abonné(s) mis à jour",
-        "sub.toastLaunchAllClean": "Vérification au lancement : %d dossier(s) inchangé(s)"
+        "sub.toastLaunchAllClean": "Vérification au lancement : %d dossier(s) inchangé(s)",
+        "sub.progressLiveFormat": "Vérification (%d/%d) : %@ · %d dossier(s) analysé(s)",
+        "sub.toastAllCleanVerified": "%d dossier(s) abonné(s) vérifié(s) (%d dossier(s)) : aucune mise à jour",
+        "sub.toastBaselineReadyVerified": "%d dossier(s) abonné(s) analysé(s) (%d dossier(s)), référence enregistrée",
+        "sub.toastLaunchAllCleanVerified": "Vérification terminée : %d dossier(s) vérifié(s) (%d dossier(s)), aucune mise à jour",
+        "sub.toastIncomplete": "%d dossier(s) abonné(s) vérifié(s) partiellement — ouvrez la cloche pour réessayer",
+        "sub.summaryAllCleanVerified": "Tout vérifié : %d abonnement(s) (%d dossier(s) / %d fichier(s)), aucune mise à jour",
+        "sub.summaryHasUpdates": "Vérification terminée : %d dossier(s) mis à jour (%d dossier(s) vérifié(s))",
+        "sub.summaryIncomplete": "%d abonnement(s) incomplet(s) : non marqué(s) comme à jour",
+        "sub.rowVerifiedStats": "%d dossier(s) · %d fichier(s) vérifié(s)",
+        "sub.rowIncompleteStats": "Incomplet : %d analysé(s), %d en échec",
+        "sub.statusPendingCheck": "En attente",
+        "sub.statusIncomplete": "Incomplet",
+        "sub.errConnectLimited": "Connexion limitée par le serveur — nouvelle tentative séquentielle lorsque disponible",
+        "sub.rowScanningLive": "Analyse récursive (%d dossier(s)) · En cours : %@",
+        "sub.rowQueuedWaiting": "En file d’attente (démarre après la fin du dossier précédent)",
+        "sub.bannerViewList": "Voir la liste"
     ]
 }

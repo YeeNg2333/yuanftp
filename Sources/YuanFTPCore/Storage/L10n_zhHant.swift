@@ -514,6 +514,22 @@ extension L10n {
         "sub.recheckAllServersBtn": "重新整理全部站點",
         "sub.launchCheckingProgress": "正在背景重新整理全部已訂閱站點...",
         "sub.toastLaunchUpdates": "啟動檢查完成：發現 %d 個已訂閱資料夾有更新",
-        "sub.toastLaunchAllClean": "啟動檢查完成：%d 個已訂閱資料夾暫無變動"
+        "sub.toastLaunchAllClean": "啟動檢查完成：%d 個已訂閱資料夾暫無變動",
+        "sub.progressLiveFormat": "正在逐個檢查 (%d/%d)：%@ · 已掃描 %d 個目錄",
+        "sub.toastAllCleanVerified": "已完整檢查 %d 個訂閱資料夾（共 %d 個目錄）：暫無更新",
+        "sub.toastBaselineReadyVerified": "已完整掃描 %d 個訂閱資料夾（共 %d 個目錄）並建立初始基線",
+        "sub.toastLaunchAllCleanVerified": "訂閱檢查完成：已完整檢查 %d 個訂閱資料夾（共 %d 個目錄），暫無更新",
+        "sub.toastIncomplete": "有 %d 個訂閱資料夾未完整檢查（連線受限或子目錄異常），請開啟鈴鐺重試",
+        "sub.summaryAllCleanVerified": "全部檢查完畢：共 %d 個訂閱（遞迴核對 %d 個目錄 / %d 個檔案），暫無更新",
+        "sub.summaryHasUpdates": "檢查完畢：%d 個訂閱資料夾偵測到更新（已遞迴核對 %d 個目錄）",
+        "sub.summaryIncomplete": "%d 個訂閱資料夾未完成全部子目錄檢查，未完成項不會標記為暫無更新",
+        "sub.rowVerifiedStats": "已完整檢查 %d 個目錄 · %d 個檔案",
+        "sub.rowIncompleteStats": "未完整檢查：已掃 %d 個目錄，%d 個子目錄讀取失敗",
+        "sub.statusPendingCheck": "待檢查",
+        "sub.statusIncomplete": "未完整檢查",
+        "sub.errConnectLimited": "連線受限（伺服器限制並發連線數），將於空閒時或單連線模式重試",
+        "sub.rowScanningLive": "正在遞迴檢查子目錄（已掃 %d 個目錄）· 目前：%@",
+        "sub.rowQueuedWaiting": "排隊等待中（待前一個訂閱資料夾全部檢查完畢後開始）",
+        "sub.bannerViewList": "查看訂閱列表"
     ]
 }

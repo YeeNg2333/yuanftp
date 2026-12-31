@@ -649,88 +649,210 @@ private struct SingleRemotePaneCard: View {
     // MARK: - Disconnected State
 
     private var disconnectedPlaceholder: some View {
-        VStack(spacing: 12) {
-            Spacer()
-            Image(systemName: "externaldrive.badge.wifi")
-                .font(.system(size: isCompact ? 34 : 44))
-                .foregroundStyle(.secondary)
-            Text(settings.t("remote.disconnected"))
-                .font(isCompact ? .callout.weight(.semibold) : .title3.weight(.semibold))
-            Text(settings.t("remote.disconnectedHint"))
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 18)
-
-            HStack(spacing: 10) {
-                Button {
-                    vm.presentNewConnection(defaultProtocol: .ftp, targetPaneID: session.id)
-                } label: {
-                    Label(settings.t("remote.connectServer"), systemImage: "bolt.fill")
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(isCompact ? .small : .large)
-                .disabled(session.isConnecting)
-
-                if !isMultiPane {
-                    Button {
-                        vm.showSettingsSheet = true
-                    } label: {
-                        Label(settings.t("common.settings"), systemImage: "gearshape")
-                    }
-                    .controlSize(.large)
-                }
+        let hasSubs = !vm.subscriptionStore.allSubscriptions().isEmpty
+        return VStack(spacing: 0) {
+            if hasSubs && (vm.isCheckingAllSubscriptions || vm.showGlobalSubscriptionBanner) {
+                disconnectedGlobalSubscriptionBanner
+                Divider()
             }
-
-            if !vm.profiles.isEmpty {
-                VStack(spacing: 5) {
-                    ForEach(vm.profiles.prefix(4)) { profile in
-                        Button {
-                            vm.selectRemotePane(session.id)
-                            Task { await session.connect(to: profile) }
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: profile.protocolType.iconName)
-                                    .font(.caption)
-                                    .foregroundStyle(Color.accentColor)
-                                Text(profile.displayTitle)
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(1)
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 4)
-                            .glassPill(cornerRadius: 7)
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(session.isConnecting)
-                    }
-                }
-                .padding(.top, 4)
-            }
-
-            if let err = session.connectionError {
-                Text(err)
+            VStack(spacing: 12) {
+                Spacer()
+                Image(systemName: "externaldrive.badge.wifi")
+                    .font(.system(size: isCompact ? 34 : 44))
+                    .foregroundStyle(.secondary)
+                Text(settings.t("remote.disconnected"))
+                    .font(isCompact ? .callout.weight(.semibold) : .title3.weight(.semibold))
+                Text(settings.t("remote.disconnectedHint"))
                     .font(.caption)
-                    .foregroundStyle(.red)
-                    .padding(.horizontal, 18)
+                    .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
+                    .padding(.horizontal, 18)
+
+                HStack(spacing: 10) {
+                    Button {
+                        vm.presentNewConnection(defaultProtocol: .ftp, targetPaneID: session.id)
+                    } label: {
+                        Label(settings.t("remote.connectServer"), systemImage: "bolt.fill")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(isCompact ? .small : .large)
+                    .disabled(session.isConnecting)
+
+                    if !isMultiPane {
+                        Button {
+                            vm.showSettingsSheet = true
+                        } label: {
+                            Label(settings.t("common.settings"), systemImage: "gearshape")
+                        }
+                        .controlSize(.large)
+                    }
+                }
+
+                if !vm.profiles.isEmpty {
+                    VStack(spacing: 5) {
+                        ForEach(vm.profiles.prefix(4)) { profile in
+                            Button {
+                                vm.selectRemotePane(session.id)
+                                Task { await session.connect(to: profile) }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: profile.protocolType.iconName)
+                                        .font(.caption)
+                                        .foregroundStyle(Color.accentColor)
+                                    Text(profile.displayTitle)
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .glassPill(cornerRadius: 7)
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(session.isConnecting)
+                        }
+                    }
+                    .padding(.top, 4)
+                }
+
+                if let err = session.connectionError {
+                    Text(err)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .padding(.horizontal, 18)
+                        .multilineTextAlignment(.center)
+                }
+                if session.isConnecting {
+                    ProgressView(settings.t("remote.connecting"))
+                        .controlSize(.small)
+                }
+                Spacer()
             }
-            if session.isConnecting {
-                ProgressView(settings.t("remote.connecting"))
-                    .controlSize(.small)
-            }
-            Spacer()
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var disconnectedGlobalSubscriptionBanner: some View {
+        let allSubs = vm.subscriptionStore.allSubscriptions()
+        let results = allSubs.compactMap { vm.globalSubscriptionResult(serverKey: $0.serverKey, resultID: $0.id) }
+        let changedCount = results.filter(\.hasChanges).count
+        let incompleteCount = results.filter(\.hasIncompleteWarning).count
+        let totalDirs = results.reduce(0) { $0 + $1.scannedDirectoryCount }
+        let totalFiles = results.reduce(0) { $0 + $1.scannedFileCount }
+        let narrowBanner = isCompact || cardWidthTier == .narrow
+
+        return Group {
+            if vm.isCheckingAllSubscriptions {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text(vm.globalSubscriptionProgressText.isEmpty ? settings.t("sub.launchCheckingProgress") : vm.globalSubscriptionProgressText)
+                        .font(.caption.weight(.medium))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer()
+                    Button(settings.t("sub.bannerViewList")) {
+                        vm.openSubscriptionSheet(paneID: session.id)
+                    }
+                    .controlSize(.mini)
+                }
+                .padding(.horizontal, narrowBanner ? 10 : 16)
+                .padding(.vertical, 6)
+                .background(Color.accentColor.opacity(0.08))
+            } else if changedCount > 0 {
+                HStack(spacing: 8) {
+                    Image(systemName: "bell.badge.fill")
+                        .foregroundStyle(.orange)
+                    Text(settings.tf("sub.summaryHasUpdates", changedCount, totalDirs))
+                        .font(.caption.weight(.medium))
+                        .lineLimit(1)
+                    Spacer()
+                    Button(settings.t("sub.bannerView")) {
+                        vm.openSubscriptionSheet(paneID: session.id)
+                    }
+                    .controlSize(.mini)
+                    Button {
+                        vm.showGlobalSubscriptionBanner = false
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, narrowBanner ? 10 : 16)
+                .padding(.vertical, 6)
+                .background(Color.orange.opacity(0.11))
+            } else if incompleteCount > 0 {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                    Text(settings.tf("sub.summaryIncomplete", incompleteCount))
+                        .font(.caption.weight(.medium))
+                        .lineLimit(1)
+                    Spacer()
+                    Button(settings.t("sub.recheckBtn")) {
+                        Task { await vm.checkAllSubscriptionsAcrossServers(isLaunchAuto: false) }
+                    }
+                    .controlSize(.mini)
+                    Button {
+                        vm.showGlobalSubscriptionBanner = false
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, narrowBanner ? 10 : 16)
+                .padding(.vertical, 6)
+                .background(Color.orange.opacity(0.11))
+            } else {
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                    Text(settings.tf("sub.summaryAllCleanVerified", max(results.count, allSubs.count), totalDirs, totalFiles))
+                        .font(.caption.weight(.medium))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer()
+                    Button(settings.t("sub.bannerViewList")) {
+                        vm.openSubscriptionSheet(paneID: session.id)
+                    }
+                    .controlSize(.mini)
+                    Button(settings.t("sub.recheckBtn")) {
+                        Task { await vm.checkAllSubscriptionsAcrossServers(isLaunchAuto: false) }
+                    }
+                    .controlSize(.mini)
+                    Button {
+                        vm.showGlobalSubscriptionBanner = false
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, narrowBanner ? 10 : 16)
+                .padding(.vertical, 6)
+                .background(Color.green.opacity(0.10))
+            }
+        }
     }
 
     // MARK: - Connected Directory Browser
 
     private var connectedBrowser: some View {
         VStack(spacing: 0) {
-            if session.showSubscriptionPushBanner && !session.changedSubscriptionResults.isEmpty {
+            if session.isCheckingSubscriptions {
+                subscriptionCheckingBanner
+                Divider()
+            } else if session.showSubscriptionPushBanner && !session.changedSubscriptionResults.isEmpty {
                 subscriptionPushBanner
+                Divider()
+            } else if session.showSubscriptionCleanBanner && !session.subscriptionResults.isEmpty {
+                subscriptionCleanBanner
                 Divider()
             }
 
@@ -1133,17 +1255,78 @@ private struct SingleRemotePaneCard: View {
         }
     }
 
+    private var subscriptionCheckingBanner: some View {
+        let narrowBanner = isCompact || cardWidthTier == .narrow
+        return HStack(spacing: 8) {
+            ProgressView()
+                .controlSize(.small)
+            Text(session.subscriptionScanProgressText.isEmpty ? settings.t("sub.checkingProgress") : session.subscriptionScanProgressText)
+                .font(.caption.weight(.medium))
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Spacer()
+            Button(settings.t("sub.bannerViewList")) {
+                vm.openSubscriptionSheet(paneID: session.id)
+            }
+            .controlSize(.mini)
+        }
+        .padding(.horizontal, narrowBanner ? 10 : 16)
+        .padding(.vertical, 6)
+        .background(Color.accentColor.opacity(0.08))
+    }
+
+    private var subscriptionCleanBanner: some View {
+        let results = session.subscriptionResults
+        let totalDirs = results.reduce(0) { $0 + $1.scannedDirectoryCount }
+        let totalFiles = results.reduce(0) { $0 + $1.scannedFileCount }
+        let narrowBanner = isCompact || cardWidthTier == .narrow
+        return HStack(spacing: 8) {
+            Image(systemName: "checkmark.circle.fill")
+                .foregroundStyle(.green)
+            Text(settings.tf("sub.summaryAllCleanVerified", results.count, totalDirs, totalFiles))
+                .font(.caption.weight(.medium))
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Spacer()
+            Button(settings.t("sub.bannerViewList")) {
+                vm.openSubscriptionSheet(paneID: session.id)
+            }
+            .controlSize(.mini)
+            Button(settings.t("sub.recheckBtn")) {
+                session.checkSubscribedFolders(manual: false, autoOpenSheetOnChanges: false, isPeriodicWatch: false)
+            }
+            .controlSize(.mini)
+            Button {
+                session.showSubscriptionCleanBanner = false
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, narrowBanner ? 10 : 16)
+        .padding(.vertical, 6)
+        .background(Color.green.opacity(0.10))
+    }
+
     private var subscriptionPushBanner: some View {
         let alerts = session.changedSubscriptionResults
+        let changedCount = alerts.filter(\.hasChanges).count
+        let incompleteCount = alerts.filter(\.hasIncompleteWarning).count
+        let totalUpdates = session.totalSubscriptionUpdateCount
+        let summaryText: String = (changedCount > 0)
+            ? settings.tf("sub.bannerSummary", changedCount, totalUpdates)
+            : settings.tf("sub.summaryIncomplete", max(1, incompleteCount))
         let files = session.allSubscriptionChangedFiles
         let narrowBanner = isCompact || cardWidthTier == .narrow
         return Group {
             if narrowBanner {
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 6) {
-                        Image(systemName: "bell.badge.fill")
+                        Image(systemName: changedCount > 0 ? "bell.badge.fill" : "exclamationmark.triangle.fill")
                             .foregroundStyle(.orange)
-                        Text(settings.tf("sub.bannerSummary", alerts.count, session.totalSubscriptionUpdateCount))
+                        Text(summaryText)
                             .font(.caption.weight(.medium))
                             .lineLimit(1)
                         Spacer(minLength: 0)
@@ -1157,8 +1340,12 @@ private struct SingleRemotePaneCard: View {
                         .buttonStyle(.plain)
                     }
                     HStack(spacing: 6) {
-                        Button(settings.t("sub.bannerView")) {
-                            vm.openSubscriptionSheet(paneID: session.id)
+                        Button(changedCount > 0 ? settings.t("sub.bannerView") : settings.t("sub.recheckBtn")) {
+                            if changedCount > 0 {
+                                vm.openSubscriptionSheet(paneID: session.id)
+                            } else {
+                                session.checkSubscribedFolders(manual: true, autoOpenSheetOnChanges: false)
+                            }
                         }
                         .controlSize(.mini)
                         if !files.isEmpty {
@@ -1168,22 +1355,28 @@ private struct SingleRemotePaneCard: View {
                             .controlSize(.mini)
                             .buttonStyle(.borderedProminent)
                         }
-                        Button(settings.t("sub.ackAllBtn")) {
-                            session.acknowledgeAllSubscriptionResults()
+                        if changedCount > 0 {
+                            Button(settings.t("sub.ackAllBtn")) {
+                                session.acknowledgeAllSubscriptionResults()
+                            }
+                            .controlSize(.mini)
                         }
-                        .controlSize(.mini)
                     }
                 }
             } else {
                 HStack(spacing: 8) {
-                    Image(systemName: "bell.badge.fill")
+                    Image(systemName: changedCount > 0 ? "bell.badge.fill" : "exclamationmark.triangle.fill")
                         .foregroundStyle(.orange)
-                    Text(settings.tf("sub.bannerSummary", alerts.count, session.totalSubscriptionUpdateCount))
+                    Text(summaryText)
                         .font(.caption.weight(.medium))
                         .lineLimit(1)
                     Spacer()
-                    Button(settings.t("sub.bannerView")) {
-                        vm.openSubscriptionSheet(paneID: session.id)
+                    Button(changedCount > 0 ? settings.t("sub.bannerView") : settings.t("sub.recheckBtn")) {
+                        if changedCount > 0 {
+                            vm.openSubscriptionSheet(paneID: session.id)
+                        } else {
+                            session.checkSubscribedFolders(manual: true, autoOpenSheetOnChanges: false)
+                        }
                     }
                     .controlSize(.mini)
                     if !files.isEmpty {
@@ -1193,10 +1386,12 @@ private struct SingleRemotePaneCard: View {
                         .controlSize(.mini)
                         .buttonStyle(.borderedProminent)
                     }
-                    Button(settings.t("sub.ackAllBtn")) {
-                        session.acknowledgeAllSubscriptionResults()
+                    if changedCount > 0 {
+                        Button(settings.t("sub.ackAllBtn")) {
+                            session.acknowledgeAllSubscriptionResults()
+                        }
+                        .controlSize(.mini)
                     }
-                    .controlSize(.mini)
                     Button {
                         session.showSubscriptionPushBanner = false
                     } label: {
