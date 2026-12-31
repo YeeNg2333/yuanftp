@@ -1159,11 +1159,20 @@ public enum SubscriptionScanner {
                             }
 
                             do {
-                                let res = try await currentWorker.listDirectoryForIndex(
-                                    path: work.path,
-                                    encodingOverride: encodingOverride,
-                                    log: { _, _ in }
-                                )
+                                let res: DirectoryListingResult
+                                if usesSharedSingleChannel {
+                                    res = try await currentWorker.listDirectoryForSharedIndex(
+                                        path: work.path,
+                                        encodingOverride: encodingOverride,
+                                        log: { _, _ in }
+                                    )
+                                } else {
+                                    res = try await currentWorker.listDirectoryForIndex(
+                                        path: work.path,
+                                        encodingOverride: encodingOverride,
+                                        log: { _, _ in }
+                                    )
+                                }
                                 if await shouldAbort(isCancelled) {
                                     await coordinator.abort()
                                     break
@@ -1334,11 +1343,20 @@ public enum SubscriptionScanner {
                             continue
                         }
                         do {
-                            let res = try await singleClient.listDirectoryForIndex(
-                                path: item.path,
-                                encodingOverride: encodingOverride,
-                                log: { _, _ in }
-                            )
+                            let res: DirectoryListingResult
+                            if usesSharedSingleChannel {
+                                res = try await singleClient.listDirectoryForSharedIndex(
+                                    path: item.path,
+                                    encodingOverride: encodingOverride,
+                                    log: { _, _ in }
+                                )
+                            } else {
+                                res = try await singleClient.listDirectoryForIndex(
+                                    path: item.path,
+                                    encodingOverride: encodingOverride,
+                                    log: { _, _ in }
+                                )
+                            }
                             let listedNorm = ListingParser.normalizeRemotePath(res.path)
                             await coordinator.seedCachedListing(path: item.path, items: res.items)
                             if listedNorm != item.path {

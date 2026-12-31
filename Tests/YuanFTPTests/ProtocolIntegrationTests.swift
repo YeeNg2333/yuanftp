@@ -1645,6 +1645,80 @@ extension ProtocolIntegrationTests {
 
         await mainClient.disconnect()
     }
+
+    @Test func foregroundDirectoryOpenStaysFastDuring1SlotSharedBackgroundIndexing() async throws {
+        let tree: [String: [MockTreeEntry]] = [
+            "/": [.dir("courses")],
+            "/courses": [.dir("d00"), .dir("d01")],
+            "/courses/d00": [.file("idx.txt", size: 10, mtime: "20261228080000")],
+            "/courses/d01": [.file("target.pdf", size: 42, mtime: "20261228080000")]
+        ]
+
+        // 1. Normal 120ms listing: cancelling shared background index mid-flight lets it finish cleanly
+        // inside the 450ms grace window, reusing the SAME warm FTP connection with zero reconnect!
+        let warmServer = try MockTreeFTPServer(tree: tree, perListingDelayMs: 120, maxConnections: 1)
+        defer { warmServer.stop() }
+        let warmProfile = ConnectionProfile(
+            name: "Warm1Slot",
+            protocolType: .ftp,
+            host: "127.0.0.1",
+            port: Int(warmServer.port),
+            username: "ops",
+            isAnonymous: false,
+            initialPath: "/",
+            preferredEncoding: .utf8,
+            ftpTransferMode: .passiveOnly
+        )
+        let warmClient = FTPClientEngine(profile: warmProfile, timeoutSeconds: 5)
+        _ = try await warmClient.connect(secret: "pass123") { _, _ in }
+        #expect(warmServer.connectionCount == 1)
+
+        let bgTask = Task {
+            try await warmClient.listDirectoryForSharedIndex(path: "/courses/d00", encodingOverride: .utf8) { _, _ in }
+        }
+        try? await Task.sleep(for: .milliseconds(30))
+        bgTask.cancel()
+        let fgStart = CFAbsoluteTimeGetCurrent()
+        let fgRes = try await warmClient.listDirectory(path: "/courses/d01", encodingOverride: .utf8) { _, _ in }
+        let fgMs = (CFAbsoluteTimeGetCurrent() - fgStart) * 1000.0
+        _ = try? await bgTask.value
+        print(String(format: "[BENCH] 1-slot warm handoff foreground open: %.1fms, conns=%d", fgMs, warmServer.connectionCount))
+        #expect(warmServer.connectionCount == 1)
+        #expect(fgRes.items.map(\.name) == ["target.pdf"])
+        #expect(fgMs < 450.0)
+        await warmClient.disconnect()
+
+        // 2. Stalled 1500ms listing (> 450ms grace): shared index aborts promptly around ~500ms,
+        // and foreground listDirectory reconnects directly to "/courses/d01" without restoring "/courses/d00".
+        let stallServer = try MockTreeFTPServer(tree: tree, perListingDelayMs: 1500, maxConnections: 1)
+        defer { stallServer.stop() }
+        let stallProfile = ConnectionProfile(
+            name: "Stall1Slot",
+            protocolType: .ftp,
+            host: "127.0.0.1",
+            port: Int(stallServer.port),
+            username: "ops",
+            isAnonymous: false,
+            initialPath: "/",
+            preferredEncoding: .utf8,
+            ftpTransferMode: .passiveOnly
+        )
+        let stallClient = FTPClientEngine(profile: stallProfile, timeoutSeconds: 5)
+        _ = try await stallClient.connect(secret: "pass123") { _, _ in }
+
+        let stallStart = CFAbsoluteTimeGetCurrent()
+        let stallBg = Task {
+            try await stallClient.listDirectoryForSharedIndex(path: "/courses/d00", encodingOverride: .utf8) { _, _ in }
+        }
+        try? await Task.sleep(for: .milliseconds(50))
+        stallBg.cancel()
+        let bgOutcome = try? await stallBg.value
+        let abortElapsedMs = (CFAbsoluteTimeGetCurrent() - stallStart) * 1000.0
+        print(String(format: "[BENCH] 1-slot stalled shared index abort: %.1fms", abortElapsedMs))
+        #expect(bgOutcome == nil)
+        #expect(abortElapsedMs < 1100.0)
+        await stallClient.disconnect()
+    }
 }
 
 private struct MockTreeEntry: Sendable {
@@ -1670,8 +1744,13 @@ private final class MockTreeFTPServer: @unchecked Sendable {
     private let perListingDelayMs: Int
     private let maxConnections: Int?
     private var activeConnections = 0
+    private var totalAcceptedConnections = 0
     private var drop421OncePath: String?
     private var running = true
+
+    var connectionCount: Int {
+        lock.lock(); defer { lock.unlock() }; return totalAcceptedConnections
+    }
 
     init(
         tree: [String: [MockTreeEntry]],
@@ -1731,6 +1810,7 @@ private final class MockTreeFTPServer: @unchecked Sendable {
             return
         }
         activeConnections += 1
+        totalAcceptedConnections += 1
         lock.unlock()
 
         var dataListenerFD: Int32 = -1

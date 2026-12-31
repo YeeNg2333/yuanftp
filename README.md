@@ -10,7 +10,7 @@
 
 <p>
   <a href="https://github.com/qianyu0620/yuanftp/releases">
-    <img src="https://img.shields.io/badge/version-1.2.8-0071e3?style=flat-square" alt="Version 1.2.8" />
+    <img src="https://img.shields.io/badge/version-1.2.9-0071e3?style=flat-square" alt="Version 1.2.9" />
   </a>
   <img src="https://img.shields.io/badge/macOS-14.0%2B%20%7C%20Apple%20Silicon-111111?style=flat-square&logo=apple&logoColor=white" alt="macOS 14.0+ Apple Silicon" />
   <img src="https://img.shields.io/badge/Swift-5.10%2B-F05138?style=flat-square&logo=swift&logoColor=white" alt="Swift 5.10+" />
@@ -261,10 +261,11 @@ YuanFTP 坚持「**纯本地、零上报、零追踪**」原则，所有数据�
 ## 📋 版本记录
 
 <details>
-<summary><strong>点击展开历史版本更新日志（v1.2.8 → v1.0.x）</strong></summary>
+<summary><strong>点击展开历史版本更新日志（v1.2.9 → v1.0.x）</strong></summary>
 
 | 版本 | 核心更新内容 |
 | --- | --- |
+| **v1.2.9** | 大幅优化**单连接（1-slot）服务器在后台索引时的前台开文件夹速度**：新增 `listDirectoryForSharedIndex` 共享通道优雅取消（`450ms` 缓冲窗口 + `50ms` poll 切片），常规目录列表平滑收尾并直接复用已认证热连接，彻底消除取消索引即断线重连与 `421` 限连风暴；卡死目录（`> 450ms`）仍迅速中断且重连不再无效 `CWD` 回索引旧路径；移除 `@MainActor` 上的同步索引写盘、`stats()` 与 `folderSizes()` 阻塞，改为后台异步与内存直读；共享单通道增加 `35ms` 呼吸间隙、记住 1-slot 主机跳过重复探测，并在退出时通过 `flushAllPendingSaves()` 后台落盘（`89/89` 测试通过，0 Swift 警告）。 |
 | **v1.2.8** | 全面重构订阅文件夹更新检查引擎为 **`SubscriptionScanner`**：修复同会话二次检查吞掉更新的 `DirectorySnapshot??` 基线漏洞、后台索引/静默轮询覆盖订阅未读快照、ASCII 子目录重置已确认编码（如 GBK）会话、以及目录尾随空格被裁切与 MLSD 软链目录漏扫问题；引入**严格单连接逐个检查（FTP/FTPS 优先单连接顺序扫 + 同 IP 多账号串行 + 会话级 1-slot 主机记忆）+ 先 `disconnect` 再重连 + Stage 2 单连接串行补扫**，任意子目录失败或超限均标为「未完整检查」且准确区分 `421` 连接受限与 `550` 目录缺失；默认深度 `64 层 / 10,000 目录`；在线/离线主界面与铃铛弹窗**常驻显示「暂无更新」绿色核对横幅、逐个检查实时进度行、排队状态及子目录「进入查看」直达按钮**（`87/87` 测试通过，0 Swift 警告）。 |
 | **v1.2.7** | 统一并拆分**「本文件夹搜索」**（`🔍`）与**「全局搜索」**（原生 `🔍` 紧贴 `全` 字图标，与 `+`/`⋯` 线宽视觉完全一致）及智能顶栏搜索菜单；顶部工具栏新增**「已订阅文件夹」铃铛按钮**（支持跨站点管理与一键连接跳转、未读更新橙色角标）；修复订阅父文件夹无法在父级感知深层子目录更新的问题（强制递归补建子目录基线、`depth ≥ 6 / 512` 目录上限、后台扫描不覆盖订阅未读与角标）；新增**「打开软件时自动刷新全部已订阅文件夹的更新数据」**设置开关（仅启动时拉取一次，无定时轮询，`78/78` 测试通过）。 |
 | **v1.2.6** | 全新重构本地文件索引与缓存引擎（**`YFL4`**：C 层并行 `getattrlistbulk(2)` 抓取 + `IOPOL_THROTTLE` 低优先级 I/O + 零拷贝 `mmap` 二进制缓存 `local_index_v4.bin` + O(1) 增量 delta 覆盖层），并在**设置页新增独立的「本地文件索引与缓存」开关与管理区**（后台自动建立开关、实时进度、一键重建与清除缓存），冷启动加载 `< 0.03 ms`、10 万项检索 `< 8 ms`、零主线程卡顿（`76/76` 测试通过）。 |

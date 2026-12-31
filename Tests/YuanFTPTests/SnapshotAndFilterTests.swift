@@ -1522,6 +1522,35 @@ struct SnapshotAndFilterTests {
         #expect(!afterSubUpdate.isFirstVisit)
         #expect(afterSubUpdate.addedItems.map(\.name) == ["new.txt"])
     }
+
+    @Test func remoteSearchIndexPeekCachedSizesAndFlushAllPendingSavesNeverBlocks() {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("yuanftp_rpeek_\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let serverKey = "ftp://demo@127.0.0.1:21/peek"
+        let store = RemoteSearchIndexStore(directoryURL: dir)
+        #expect(!store.isLoadedInMemory(serverKey: serverKey))
+        #expect(store.peekCachedFolderSizes(for: serverKey) == nil)
+
+        store.updateDirectory(serverKey: serverKey, dirPath: "/", items: [
+            RemoteItem(name: "docs", path: "/docs", isDirectory: true)
+        ], persist: false)
+        store.updateDirectory(serverKey: serverKey, dirPath: "/docs", items: [
+            RemoteItem(name: "a.bin", path: "/docs/a.bin", isDirectory: false, size: 1234)
+        ], persist: false)
+
+        #expect(store.isLoadedInMemory(serverKey: serverKey))
+        // Dirty snapshot keeps `peekCachedFolderSizes` returning nil instead of triggering synchronous O(N) recompute.
+        #expect(store.peekCachedFolderSizes(for: serverKey) == nil)
+
+        store.flushAsync(serverKey: serverKey, debounceSeconds: 30.0)
+        store.flushAllPendingSaves()
+
+        // After flushAllPendingSaves, folder sizes are computed and persisted cleanly.
+        #expect(store.peekCachedFolderSizes(for: serverKey)?["/docs"] == 1234)
+        let reloaded = RemoteSearchIndexStore(directoryURL: dir)
+        #expect(reloaded.folderSize(serverKey: serverKey, path: "/docs") == 1234)
+    }
 }
 
 private final class MockUpdateURLProtocol: URLProtocol, @unchecked Sendable {

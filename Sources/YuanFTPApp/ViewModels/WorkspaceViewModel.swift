@@ -1032,11 +1032,13 @@ final class WorkspaceViewModel: ObservableObject {
         remotePaneCancellables.removeAll()
         flushHistoryPersistence()
         let localIdxStore = localSearchIndexStore
+        let rIdxStore = remoteIndexStore
         let snapStore = snapshotStore
         let subStore = subscriptionStore
         let sizeStore = localFolderSizeStore
         await Task.detached(priority: .utility) {
             localIdxStore.saveToDiskNow()
+            rIdxStore.flushAllPendingSaves()
             snapStore.flush()
             subStore.flush()
             sizeStore.flush()

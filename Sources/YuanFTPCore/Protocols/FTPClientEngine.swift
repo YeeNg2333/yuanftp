@@ -121,12 +121,12 @@ public actor FTPClientEngine: RemoteClient {
         }
     }
 
-    private func runIO<T: Sendable>(_ work: @escaping @Sendable (CancelFlag) throws -> T) async throws -> T {
+    private func runIO<T: Sendable>(graceMsBeforeCancel: Int = 0, _ work: @escaping @Sendable (CancelFlag) throws -> T) async throws -> T {
         // NOTE: This actor is re-entrancy safe only when callers serialize transfers;
         // running blocking POSIX socket calls on a dedicated serial DispatchQueue prevents
         // starving Swift's cooperative thread pool during large FTP transfers.
         let activeControl = self.control
-        return try await runCancellableBlocking(on: ioQueue) { flag in
+        return try await runCancellableBlocking(on: ioQueue, graceMsBeforeCancel: graceMsBeforeCancel) { flag in
             activeControl.cancelFlag = flag
             defer {
                 if activeControl.cancelFlag === flag {
@@ -256,6 +256,7 @@ public actor FTPClientEngine: RemoteClient {
         lastSecret = ""
         let shouldQuit = isConnected && control.isOpen
         let stream = control
+        stream.cancelFlag?.cancel()
         isConnected = false
         control = SocketTLSStream()
         await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
@@ -274,7 +275,7 @@ public actor FTPClientEngine: RemoteClient {
         encodingOverride: RemoteEncodingOption,
         log: @escaping LogCallback
     ) async throws -> DirectoryListingResult {
-        try await withAutoReconnect(log: log) {
+        try await withAutoReconnect(restorePreviousPath: false, log: log) {
             try await self.listDirectoryOnce(path: path, encodingOverride: encodingOverride, resolvePWD: true, preferDirectPathCommand: false, log: log)
         }
     }
@@ -284,8 +285,29 @@ public actor FTPClientEngine: RemoteClient {
         encodingOverride: RemoteEncodingOption,
         log: @escaping LogCallback
     ) async throws -> DirectoryListingResult {
-        try await withAutoReconnect(log: log) {
+        try await withAutoReconnect(restorePreviousPath: false, log: log) {
             try await self.listDirectoryOnce(path: path, encodingOverride: encodingOverride, resolvePWD: false, preferDirectPathCommand: true, log: log)
+        }
+    }
+
+    /// Shared single-channel listing used when background indexing or subscription checks share `mainClient`:
+    /// grants a brief 450ms grace window on cancellation so normal listings finish cleanly without tearing
+    /// down the authenticated FTP control socket (preventing full reconnects and 1-slot `421` storms).
+    public func listDirectoryForSharedIndex(
+        path: String,
+        encodingOverride: RemoteEncodingOption,
+        log: @escaping LogCallback
+    ) async throws -> DirectoryListingResult {
+        try await withAutoReconnect(restorePreviousPath: false, log: log) {
+            try await self.listDirectoryOnce(
+                path: path,
+                encodingOverride: encodingOverride,
+                resolvePWD: false,
+                preferDirectPathCommand: true,
+                cancelGraceMs: 450,
+                maxCommandTimeoutMs: 3_500,
+                log: log
+            )
         }
     }
 
@@ -294,6 +316,8 @@ public actor FTPClientEngine: RemoteClient {
         encodingOverride: RemoteEncodingOption,
         resolvePWD: Bool,
         preferDirectPathCommand: Bool,
+        cancelGraceMs: Int = 0,
+        maxCommandTimeoutMs: Int32 = 8_000,
         log: @escaping LogCallback
     ) async throws -> DirectoryListingResult {
         try ensureConnected()
@@ -306,7 +330,7 @@ public actor FTPClientEngine: RemoteClient {
         let stream = control
         let profileCopy = profile
         let timeoutMs = self.timeoutMs
-        let listTimeoutMs: Int32 = min(timeoutMs, 8_000)
+        let listTimeoutMs: Int32 = min(timeoutMs, maxCommandTimeoutMs)
         let encInit = serverEncodingForActiveSession
         let diagInit = diagnostics
         let tzInit = tzOffsetCache
@@ -315,7 +339,7 @@ public actor FTPClientEngine: RemoteClient {
         let mlsdSkipInit = mlsdUnsupported
         let directMlsdSkipInit = directMLSDPathUnsupported
 
-        let result = try await runIO { flag -> (path: String, items: [RemoteItem], diag: ServerDiagnostics, enc: RemoteEncodingOption, tz: Int?, sample: String, binarySet: Bool, epsvSkip: Bool, mlsdSkip: Bool, directMlsdSkip: Bool) in
+        let result = try await runIO(graceMsBeforeCancel: cancelGraceMs) { flag -> (path: String, items: [RemoteItem], diag: ServerDiagnostics, enc: RemoteEncodingOption, tz: Int?, sample: String, binarySet: Bool, epsvSkip: Bool, mlsdSkip: Bool, directMlsdSkip: Bool) in
             if flag.isCancelled { throw CancellationError() }
             var encSnapshot = encInit
             var diagSnapshot = diagInit
@@ -1084,16 +1108,16 @@ public actor FTPClientEngine: RemoteClient {
         }
     }
 
-    private func ensureConnectedOrReconnect(log: @escaping LogCallback) async throws {
+    private func ensureConnectedOrReconnect(restorePreviousPath: Bool = true, log: @escaping LogCallback) async throws {
         if isConnected && control.isOpen { return }
         guard !userDisconnected && hasEverConnected else {
             throw YuanFTPError.connectionFailed("尚未连接到服务器")
         }
         log(.info, "检测到连接已关闭，正在自动重连...")
-        try await reconnectPreservingSession(log: log)
+        try await reconnectPreservingSession(restorePreviousPath: restorePreviousPath, log: log)
     }
 
-    private func reconnectPreservingSession(log: @escaping LogCallback) async throws {
+    private func reconnectPreservingSession(restorePreviousPath: Bool = true, log: @escaping LogCallback) async throws {
         let savedPath = currentPath
         let savedEncoding = serverEncodingForActiveSession
         let savedDetectedEnc = diagnostics.detectedEncoding
@@ -1114,7 +1138,7 @@ public actor FTPClientEngine: RemoteClient {
             diagnostics.isEncodingTentativeASCII = false
         }
 
-        if savedPath != "/" && savedPath != currentPath {
+        if restorePreviousPath && savedPath != "/" && savedPath != currentPath {
             let stream = control
             let timeoutMs = self.timeoutMs
             let encInit = serverEncodingForActiveSession
@@ -1137,10 +1161,11 @@ public actor FTPClientEngine: RemoteClient {
     }
 
     private func withAutoReconnect<T>(
+        restorePreviousPath: Bool = true,
         log: @escaping LogCallback,
         operation: () async throws -> T
     ) async throws -> T {
-        try await ensureConnectedOrReconnect(log: log)
+        try await ensureConnectedOrReconnect(restorePreviousPath: restorePreviousPath, log: log)
         do {
             return try await operation()
         } catch {
@@ -1149,7 +1174,7 @@ public actor FTPClientEngine: RemoteClient {
             }
             log(.info, "检测到连接已断开（\(error.localizedDescription)），正在自动重连...")
             try? await Task.sleep(for: .milliseconds(150))
-            try await reconnectPreservingSession(log: log)
+            try await reconnectPreservingSession(restorePreviousPath: restorePreviousPath, log: log)
             return try await operation()
         }
     }

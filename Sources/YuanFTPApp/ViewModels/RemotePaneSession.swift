@@ -220,6 +220,8 @@ final class RemotePaneSession: ObservableObject, Identifiable {
     private var remoteAutoIndexDebounceTask: Task<Void, Never>?
     private var folderSizeTask: Task<Void, Never>?
     private var folderSizeWorkerClients: [any RemoteClient] = []
+    private var folderSizesRefreshTask: Task<Void, Never>?
+    private var statsRefreshTask: Task<Void, Never>?
     private var completedIndexScopes: Set<String> = []
     private var sessionFreshDirs: [String: CFAbsoluteTime] = [:]
     private var activeIndexQueue: LiveRemoteIndexQueue?
@@ -488,6 +490,10 @@ final class RemotePaneSession: ObservableObject, Identifiable {
         await cancelSubscriptionCheckAndWait()
         await cancelFolderSizeCalculationAndWait()
         await cancelRemoteIndexingAndWait()
+        folderSizesRefreshTask?.cancel()
+        folderSizesRefreshTask = nil
+        statsRefreshTask?.cancel()
+        statsRefreshTask = nil
         finderExportQueue.removeAll()
         finderExportRunner?.cancel()
         finderExportRunner = nil
@@ -659,7 +665,7 @@ final class RemotePaneSession: ObservableObject, Identifiable {
         let indexStore = remoteIndexStore
 
         do {
-            let res = try await client.listDirectoryForIndex(path: pathToCheck, encodingOverride: encodingOverride) { _, _ in }
+            let res = try await client.listDirectoryForSharedIndex(path: pathToCheck, encodingOverride: encodingOverride) { _, _ in }
             guard !Task.isCancelled, !isLoadingRemote, activeDirectoryLoadTask == nil,
                   isConnected, ListingParser.normalizeRemotePath(remotePath) == pathToCheck else { return }
             sessionFreshDirs[ListingParser.normalizeRemotePath(res.path)] = CFAbsoluteTimeGetCurrent()
@@ -796,6 +802,11 @@ final class RemotePaneSession: ObservableObject, Identifiable {
         defer { isRestartingIndexForSettingChange = false }
         let wasAuto = isAutoBackgroundIndexing
         let prio = remotePath
+        knownSingleSlotForSubscriptions = false
+        if let profile = activeProfile {
+            let hostKey = workspace?.hostCoordinationKey(for: profile) ?? profile.snapshotServerKey
+            workspace?.knownSingleSlotHosts.remove(hostKey)
+        }
         await cancelRemoteIndexingAndWait()
         try? await Task.sleep(for: .milliseconds(150))
         guard isConnected, !userStoppedIndexingThisSession else { return }
@@ -921,7 +932,16 @@ final class RemotePaneSession: ObservableObject, Identifiable {
         activeDirectoryLoadTask = nil
 
         cancelBackgroundScan()
-        pauseSharedClientIndexingSync()
+        autoIndexStartTask?.cancel()
+        autoIndexStartTask = nil
+        if isBuildingRemoteIndex && !remoteIndexUsesDedicatedWorker {
+            wasIndexingBeforeYield = true
+            yieldedWasAutoBackground = isAutoBackgroundIndexing
+            pauseSharedClientIndexingSync()
+            scheduleIdleIndexResumeIfNeeded(delayMs: 6000)
+        } else if idleIndexResumeTask != nil {
+            scheduleIdleIndexResumeIfNeeded(delayMs: 6000)
+        }
         if isCheckingSubscriptions && subscriptionUsesSharedMainClient {
             let sTask = subscriptionCheckTask
             subscriptionCheckTask = nil
@@ -1811,7 +1831,33 @@ final class RemotePaneSession: ObservableObject, Identifiable {
             cachedRemoteFolderSizes = [:]
             return
         }
-        cachedRemoteFolderSizes = remoteIndexStore.folderSizes(for: profile.snapshotServerKey)
+        let serverKey = profile.snapshotServerKey
+        if let ready = remoteIndexStore.peekCachedFolderSizes(for: serverKey) {
+            cachedRemoteFolderSizes = ready
+            return
+        }
+        guard folderSizesRefreshTask == nil else { return }
+        let store = remoteIndexStore
+        let waitBriefly = isBuildingRemoteIndex
+        folderSizesRefreshTask = Task { [weak self] in
+            if waitBriefly {
+                try? await Task.sleep(for: .milliseconds(350))
+            }
+            guard let self, !Task.isCancelled, self.activeProfile?.snapshotServerKey == serverKey else {
+                await MainActor.run { [weak self] in
+                    self?.folderSizesRefreshTask = nil
+                }
+                return
+            }
+            let sizes = await store.folderSizesAsync(for: serverKey)
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.folderSizesRefreshTask = nil
+                guard self.activeProfile?.snapshotServerKey == serverKey else { return }
+                self.cachedRemoteFolderSizes = sizes
+                self.remoteIndexRevision &+= 1
+            }
+        }
     }
 
     func calculateRemoteFolderSizes(items: [RemoteItem]? = nil) {
@@ -2120,7 +2166,25 @@ final class RemotePaneSession: ObservableObject, Identifiable {
             remoteIndexPendingDirs = 0
             return
         }
-        let st = remoteIndexStore.stats(for: profile.snapshotServerKey)
+        let serverKey = profile.snapshotServerKey
+        if remoteIndexStore.isLoadedInMemory(serverKey: serverKey) {
+            applyRemoteIndexStats(remoteIndexStore.stats(for: serverKey))
+            return
+        }
+        statsRefreshTask?.cancel()
+        let store = remoteIndexStore
+        statsRefreshTask = Task { [weak self] in
+            let st = await store.statsAsync(for: serverKey)
+            await MainActor.run { [weak self] in
+                guard let self, !Task.isCancelled, self.activeProfile?.snapshotServerKey == serverKey else { return }
+                self.statsRefreshTask = nil
+                self.applyRemoteIndexStats(st)
+                self.refreshCachedRemoteFolderSizes()
+            }
+        }
+    }
+
+    private func applyRemoteIndexStats(_ st: RemoteIndexStats) {
         remoteIndexDirectoryCount = st.directoryCount
         remoteIndexItemCount = st.itemCount
         remoteIndexUpdatedAt = st.updatedAt
@@ -2322,7 +2386,8 @@ final class RemotePaneSession: ObservableObject, Identifiable {
                         phase2Done: 0,
                         isCompleted: true
                     )
-                    self.remoteIndexStore.saveCheckpoint(cp, for: serverKey, persist: true)
+                    self.remoteIndexStore.saveCheckpoint(cp, for: serverKey, persist: false)
+                    self.remoteIndexStore.flushAsync(serverKey: serverKey, debounceSeconds: 1.5)
                     self.completedIndexScopes.insert("\(serverKey)|__ALL__")
                     self.remoteIndexProgress = 1.0
                     self.remoteIndexCompleted = true
@@ -2347,29 +2412,47 @@ final class RemotePaneSession: ObservableObject, Identifiable {
                 }
             }
 
+            let hostKey = self.workspace?.hostCoordinationKey(for: profile) ?? serverKey
+            let skipProbeForKnownSingleSlot = self.knownSingleSlotForSubscriptions || (self.workspace?.knownSingleSlotHosts.contains(hostKey) == true)
             let workerSeed = await mainClient.exportWorkerSeed()
-            let probe = await RemoteIndexWorkerPoolProber.acquireWorkers(
-                mode: chosenMode,
-                manualCount: manualCount,
-                workerProfile: workerProfile,
-                secret: secret,
-                seed: workerSeed,
-                baseTimeoutSeconds: timeoutSec,
-                isCancelled: { [weak self] in
-                    await MainActor.run { [weak self] in
-                        guard let self else { return true }
-                        return !self.isConnected
+            let probe: RemoteIndexProbeOutcome
+            if skipProbeForKnownSingleSlot {
+                probe = RemoteIndexProbeOutcome(
+                    workers: [],
+                    mode: chosenMode,
+                    requestedWorkers: self.remoteIndexRequestedWorkers,
+                    effectiveWorkers: 1,
+                    serverLimited: true,
+                    usesSharedSingleChannel: true
+                )
+            } else {
+                probe = await RemoteIndexWorkerPoolProber.acquireWorkers(
+                    mode: chosenMode,
+                    manualCount: manualCount,
+                    workerProfile: workerProfile,
+                    secret: secret,
+                    seed: workerSeed,
+                    baseTimeoutSeconds: timeoutSec,
+                    isCancelled: { [weak self] in
+                        await MainActor.run { [weak self] in
+                            guard let self else { return true }
+                            return !self.isConnected
+                        }
+                    },
+                    onWorkerConnected: { [weak self] list in
+                        await MainActor.run { [weak self] in
+                            guard let self else { return }
+                            self.indexWorkerClients = list
+                            self.remoteIndexUsesDedicatedWorker = true
+                            self.remoteIndexActiveWorkers = list.count
+                        }
                     }
-                },
-                onWorkerConnected: { [weak self] list in
-                    await MainActor.run { [weak self] in
-                        guard let self else { return }
-                        self.indexWorkerClients = list
-                        self.remoteIndexUsesDedicatedWorker = true
-                        self.remoteIndexActiveWorkers = list.count
-                    }
+                )
+                if probe.usesSharedSingleChannel && probe.serverLimited {
+                    self.knownSingleSlotForSubscriptions = true
+                    self.workspace?.knownSingleSlotHosts.insert(hostKey)
                 }
-            )
+            }
             let dedicatedWorkers = probe.workers
 
             if Task.isCancelled || !self.isConnected {
@@ -2495,7 +2578,7 @@ final class RemotePaneSession: ObservableObject, Identifiable {
                 checkpoint.isCompleted = finishedCleanly
                 self.remoteIndexStore.saveCheckpoint(checkpoint, for: serverKey, persist: flushNow)
                 if asyncFlush && !flushNow {
-                    self.remoteIndexStore.flushAsync(serverKey: serverKey)
+                    self.remoteIndexStore.flushAsync(serverKey: serverKey, debounceSeconds: 2.5)
                 }
             }
 
@@ -2503,7 +2586,7 @@ final class RemotePaneSession: ObservableObject, Identifiable {
                 if self.activeIndexQueue === liveQ {
                     self.activeIndexQueue = nil
                 }
-                syncCheckpoint(flushNow: true)
+                syncCheckpoint(flushNow: false, asyncFlush: true)
                 self.snapshotStore.flushAsync()
                 self.refreshRemoteIndexStats()
                 if !isSilentRefresh || anySilentChange {
@@ -2624,7 +2707,8 @@ final class RemotePaneSession: ObservableObject, Identifiable {
             }
 
             // Keep `mainClient` 100% exclusive to foreground browsing whenever dedicated workers exist.
-            let workerSlots: [any RemoteClient] = !dedicatedWorkers.isEmpty ? dedicatedWorkers : [mainClient]
+            let isSharedMainChannel = dedicatedWorkers.isEmpty
+            let workerSlots: [any RemoteClient] = !isSharedMainChannel ? dedicatedWorkers : [mainClient]
 
             await withTaskGroup(of: Void.self) { group in
                 for initialWorker in workerSlots {
@@ -2632,6 +2716,19 @@ final class RemotePaneSession: ObservableObject, Identifiable {
                         guard let self else { return }
                         var worker: any RemoteClient = initialWorker
                         while !Task.isCancelled && self.isConnected {
+                            if isSharedMainChannel && (
+                                self.isLoadingRemote ||
+                                self.activeDirectoryLoadTask != nil ||
+                                self.activeTransferID != nil ||
+                                !self.transferQueue.isEmpty ||
+                                !self.activeMultiEndpointTasks.isEmpty ||
+                                (isAutoBackground && CFAbsoluteTimeGetCurrent() - self.lastForegroundActivityAt < 2.5)
+                            ) {
+                                self.wasIndexingBeforeYield = true
+                                self.yieldedWasAutoBackground = isAutoBackground
+                                self.scheduleIdleIndexResumeIfNeeded(delayMs: 6000)
+                                return
+                            }
                             if totalScanned >= maxTotalDirs {
                                 hitHardCap = true
                                 break
@@ -2697,7 +2794,12 @@ final class RemotePaneSession: ObservableObject, Identifiable {
                                 maybePublishProgress(currentPath: normPath)
 
                                 do {
-                                    let res = try await worker.listDirectoryForIndex(path: normPath, encodingOverride: encOverride) { _, _ in }
+                                    let res: DirectoryListingResult
+                                    if isSharedMainChannel {
+                                        res = try await worker.listDirectoryForSharedIndex(path: normPath, encodingOverride: encOverride) { _, _ in }
+                                    } else {
+                                        res = try await worker.listDirectoryForIndex(path: normPath, encodingOverride: encOverride) { _, _ in }
+                                    }
                                     liveQ.inFlightP1.remove(normPath)
                                     if Task.isCancelled || !self.isConnected {
                                         liveQ.visited.remove(normPath)
@@ -2730,6 +2832,9 @@ final class RemotePaneSession: ObservableObject, Identifiable {
                                         }
                                     }
                                     maybePublishProgress(currentPath: normPath)
+                                    if isSharedMainChannel {
+                                        try? await Task.sleep(for: .milliseconds(35))
+                                    }
                                 } catch {
                                     liveQ.inFlightP1.remove(normPath)
                                     if Task.isCancelled || !self.isConnected {
@@ -2869,7 +2974,12 @@ final class RemotePaneSession: ObservableObject, Identifiable {
                                 maybePublishProgress(currentPath: normPath)
 
                                 do {
-                                    let res = try await worker.listDirectoryForIndex(path: normPath, encodingOverride: encOverride) { _, _ in }
+                                    let res: DirectoryListingResult
+                                    if isSharedMainChannel {
+                                        res = try await worker.listDirectoryForSharedIndex(path: normPath, encodingOverride: encOverride) { _, _ in }
+                                    } else {
+                                        res = try await worker.listDirectoryForIndex(path: normPath, encodingOverride: encOverride) { _, _ in }
+                                    }
                                     liveQ.inFlightP2.remove(normPath)
                                     if Task.isCancelled || !self.isConnected {
                                         liveQ.visited.remove(normPath)
@@ -2902,6 +3012,9 @@ final class RemotePaneSession: ObservableObject, Identifiable {
                                         }
                                     }
                                     maybePublishProgress(currentPath: normPath)
+                                    if isSharedMainChannel {
+                                        try? await Task.sleep(for: .milliseconds(35))
+                                    }
                                 } catch {
                                     liveQ.inFlightP2.remove(normPath)
                                     if Task.isCancelled || !self.isConnected {
@@ -3234,11 +3347,21 @@ final class RemotePaneSession: ObservableObject, Identifiable {
                         do {
                             let res: DirectoryListingResult
                             if emitProtocolLogs {
-                                res = try await worker.listDirectoryForIndex(path: normPath, encodingOverride: encOverride) { [weak self] dir, msg in
-                                    Task { @MainActor in self?.workspace?.appendLog(dir, msg) }
+                                if !usesDedicatedWorkers {
+                                    res = try await worker.listDirectoryForSharedIndex(path: normPath, encodingOverride: encOverride) { [weak self] dir, msg in
+                                        Task { @MainActor in self?.workspace?.appendLog(dir, msg) }
+                                    }
+                                } else {
+                                    res = try await worker.listDirectoryForIndex(path: normPath, encodingOverride: encOverride) { [weak self] dir, msg in
+                                        Task { @MainActor in self?.workspace?.appendLog(dir, msg) }
+                                    }
                                 }
                             } else {
-                                res = try await worker.listDirectoryForIndex(path: normPath, encodingOverride: encOverride) { _, _ in }
+                                if !usesDedicatedWorkers {
+                                    res = try await worker.listDirectoryForSharedIndex(path: normPath, encodingOverride: encOverride) { _, _ in }
+                                } else {
+                                    res = try await worker.listDirectoryForIndex(path: normPath, encodingOverride: encOverride) { _, _ in }
+                                }
                             }
                             inFlight.remove(normPath)
                             if Task.isCancelled || !self.isConnected { return }
@@ -3715,7 +3838,16 @@ final class RemotePaneSession: ObservableObject, Identifiable {
         guard isConnected, let client, let ws = workspace else { return }
         let wantMulti = useMultiEndpoint ?? settings.multiEndpointEnabled
         cancelBackgroundScan()
-        pauseSharedClientIndexingSync()
+        autoIndexStartTask?.cancel()
+        autoIndexStartTask = nil
+        if isBuildingRemoteIndex && !remoteIndexUsesDedicatedWorker {
+            wasIndexingBeforeYield = true
+            yieldedWasAutoBackground = isAutoBackgroundIndexing
+            pauseSharedClientIndexingSync()
+            scheduleIdleIndexResumeIfNeeded(delayMs: 6000)
+        } else if idleIndexResumeTask != nil {
+            scheduleIdleIndexResumeIfNeeded(delayMs: 6000)
+        }
         if isCheckingSubscriptions && subscriptionUsesSharedMainClient {
             let sTask = subscriptionCheckTask
             subscriptionCheckTask = nil
@@ -4008,7 +4140,16 @@ final class RemotePaneSession: ObservableObject, Identifiable {
             return
         }
         cancelBackgroundScan()
-        pauseSharedClientIndexingSync()
+        autoIndexStartTask?.cancel()
+        autoIndexStartTask = nil
+        if isBuildingRemoteIndex && !remoteIndexUsesDedicatedWorker {
+            wasIndexingBeforeYield = true
+            yieldedWasAutoBackground = isAutoBackgroundIndexing
+            pauseSharedClientIndexingSync()
+            scheduleIdleIndexResumeIfNeeded(delayMs: 6000)
+        } else if idleIndexResumeTask != nil {
+            scheduleIdleIndexResumeIfNeeded(delayMs: 6000)
+        }
         if isCheckingSubscriptions && subscriptionUsesSharedMainClient {
             let sTask = subscriptionCheckTask
             subscriptionCheckTask = nil
@@ -4194,7 +4335,16 @@ final class RemotePaneSession: ObservableObject, Identifiable {
     func retryTransfer(_ task: TransferTask) {
         guard let client, isConnected else { return }
         cancelBackgroundScan()
-        pauseSharedClientIndexingSync()
+        autoIndexStartTask?.cancel()
+        autoIndexStartTask = nil
+        if isBuildingRemoteIndex && !remoteIndexUsesDedicatedWorker {
+            wasIndexingBeforeYield = true
+            yieldedWasAutoBackground = isAutoBackgroundIndexing
+            pauseSharedClientIndexingSync()
+            scheduleIdleIndexResumeIfNeeded(delayMs: 6000)
+        } else if idleIndexResumeTask != nil {
+            scheduleIdleIndexResumeIfNeeded(delayMs: 6000)
+        }
         if isCheckingSubscriptions && subscriptionUsesSharedMainClient {
             let sTask = subscriptionCheckTask
             subscriptionCheckTask = nil

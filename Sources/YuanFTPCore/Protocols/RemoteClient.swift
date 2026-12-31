@@ -183,6 +183,12 @@ public protocol RemoteClient: Sendable {
         log: @escaping LogCallback
     ) async throws -> DirectoryListingResult
 
+    func listDirectoryForSharedIndex(
+        path: String,
+        encodingOverride: RemoteEncodingOption,
+        log: @escaping LogCallback
+    ) async throws -> DirectoryListingResult
+
     func downloadFile(
         item: RemoteItem,
         to localURL: URL,
@@ -230,6 +236,14 @@ public extension RemoteClient {
         try await listDirectory(path: path, encodingOverride: encodingOverride, log: log)
     }
 
+    func listDirectoryForSharedIndex(
+        path: String,
+        encodingOverride: RemoteEncodingOption,
+        log: @escaping LogCallback
+    ) async throws -> DirectoryListingResult {
+        try await listDirectoryForIndex(path: path, encodingOverride: encodingOverride, log: log)
+    }
+
     func downloadRange(
         item: RemoteItem,
         startOffset: Int64,
@@ -262,14 +276,51 @@ public final class CancelFlag: @unchecked Sendable {
     }
 }
 
+private final class GracefulCancelBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var finished = false
+    private let flag: CancelFlag
+    private let graceMs: Int
+
+    init(flag: CancelFlag, graceMs: Int) {
+        self.flag = flag
+        self.graceMs = graceMs
+    }
+
+    func markFinished() {
+        lock.lock()
+        finished = true
+        lock.unlock()
+    }
+
+    func requestCancel() {
+        if graceMs <= 0 {
+            flag.cancel()
+            return
+        }
+        let delay = graceMs
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + .milliseconds(delay)) { [self] in
+            lock.lock()
+            let shouldCancel = !finished
+            lock.unlock()
+            if shouldCancel {
+                flag.cancel()
+            }
+        }
+    }
+}
+
 public func runCancellableBlocking<T: Sendable>(
     on queue: DispatchQueue,
+    graceMsBeforeCancel: Int = 0,
     _ work: @escaping @Sendable (CancelFlag) throws -> T
 ) async throws -> T {
     let flag = CancelFlag()
+    let grace = GracefulCancelBox(flag: flag, graceMs: graceMsBeforeCancel)
     return try await withTaskCancellationHandler {
         try await withCheckedThrowingContinuation { cont in
             queue.async {
+                defer { grace.markFinished() }
                 do {
                     cont.resume(returning: try work(flag))
                 } catch {
@@ -278,7 +329,7 @@ public func runCancellableBlocking<T: Sendable>(
             }
         }
     } onCancel: {
-        flag.cancel()
+        grace.requestCancel()
     }
 }
 
