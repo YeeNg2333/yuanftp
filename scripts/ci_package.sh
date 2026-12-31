@@ -8,7 +8,7 @@ export SDKROOT="${SDKROOT:-$(xcrun --show-sdk-path)}"
 SDK_VERSION="${SDK_VERSION:-$(xcrun --show-sdk-version)}"
 
 echo "==> Building YuanFTP (arm64 release, SDK ${SDK_VERSION})..."
-swift build -c release --arch arm64 -Xswiftc -Xfrontend -Xswiftc -solver-expression-time-threshold=30
+swift build -c release --arch arm64
 
 BIN_SRC="$(swift build -c release --arch arm64 --show-bin-path)/YuanFTP"
 if [ ! -f "$BIN_SRC" ]; then

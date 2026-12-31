@@ -865,7 +865,7 @@ final class WorkspaceViewModel: ObservableObject {
     }
 
     private func observeRemotePane(_ pane: RemotePaneSession) {
-        let structuralChanges = Publishers.MergeMany([
+        let publishers: [AnyPublisher<Void, Never>] = [
             pane.$isConnected.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
             pane.$isConnecting.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
             pane.$remotePath.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
@@ -879,7 +879,8 @@ final class WorkspaceViewModel: ObservableObject {
             pane.$activeScanningSubscriptionID.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
             pane.$folderUpdateCounts.map(\.count).removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
             pane.$subscriptionResults.map { $0.filter(\.hasNotableAlert).count }.removeDuplicates().map { _ in () }.eraseToAnyPublisher()
-        ])
+        ]
+        let structuralChanges = Publishers.MergeMany(publishers)
         remotePaneCancellables[pane.id] = structuralChanges.sink { [weak self] _ in
             self?.objectWillChange.send()
         }
